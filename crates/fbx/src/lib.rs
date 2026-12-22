@@ -86,7 +86,8 @@ impl FbxObject {
 /// Global document settings, useful for diagnosing unit/orientation problems.
 #[derive(Debug, Clone, Default)]
 pub struct GlobalSettings {
-    /// `UnitScaleFactor` — Unity expects FBX authored in centimeters (100.0) for 1:1 scale.
+    /// `UnitScaleFactor` — centimetres per file unit (1 = cm, 100 = m; FBX defaults to 1). Unity's
+    /// *Convert Units* scales the model by it, so both are normal exports.
     pub unit_scale_factor: Option<f64>,
     /// `UpAxis` (0 = X, 1 = Y, 2 = Z). Unity expects Y-up (1).
     pub up_axis: Option<i32>,

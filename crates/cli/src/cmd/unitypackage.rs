@@ -205,7 +205,7 @@ pub fn extract(args: &UpExtractArgs) -> Result<()> {
     let report = pkg.extract(&args.output)?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&report)?);
-        return Ok(());
+        return extraction_outcome(&report);
     }
     println!(
         "Extracted {} into {}",
@@ -234,10 +234,36 @@ pub fn extract(args: &UpExtractArgs) -> Result<()> {
             println!("    {p}");
         }
     }
+    if !report.collisions.is_empty() {
+        println!(
+            "  {} file(s) skipped: another entry is the same file on this filesystem:",
+            report.collisions.len()
+        );
+        for c in &report.collisions {
+            println!("    {}  (kept {})", c.path, c.kept);
+        }
+    }
+    if !report.failed.is_empty() {
+        println!("  {} path(s) could not be written:", report.failed.len());
+        for f in &report.failed {
+            println!("    {}: {}", f.path, f.error);
+        }
+    }
     println!(
         "\nNow runnable with the rest of the toolchain, e.g.:\n  avatar lint {0}\n  avatar stats {0}",
         args.output.display()
     );
+    extraction_outcome(&report)
+}
+
+/// Fail the command when the extracted tree is missing files the filesystem refused.
+fn extraction_outcome(report: &avatar_unitypackage::ExtractReport) -> Result<()> {
+    if !report.failed.is_empty() {
+        anyhow::bail!(
+            "{} path(s) could not be written; everything else was extracted",
+            report.failed.len()
+        );
+    }
     Ok(())
 }
 

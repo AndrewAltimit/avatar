@@ -67,6 +67,8 @@ pub struct FbxSummary {
 #[derive(Serialize)]
 pub struct GlobalSettingsSummary {
     pub unit_scale_factor: Option<f64>,
+    /// The unit of length that factor stands for; `None` when it is unspecified or non-standard.
+    pub unit: Option<&'static str>,
     pub up_axis: Option<i32>,
     pub front_axis: Option<i32>,
 }
@@ -283,6 +285,7 @@ pub fn analyze(bytes: &[u8], name: &str) -> Result<Report> {
     let gs = &scene.global_settings;
     let global_settings = GlobalSettingsSummary {
         unit_scale_factor: gs.unit_scale_factor,
+        unit: gs.unit_scale_factor.and_then(avatar_armature::unit_name),
         up_axis: gs.up_axis,
         front_axis: gs.front_axis,
     };

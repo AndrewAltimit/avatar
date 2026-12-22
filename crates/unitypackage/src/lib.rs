@@ -23,7 +23,7 @@
 // them freely.
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -391,10 +391,16 @@ impl UnityPackage {
     }
 
     /// Extract every file entry into `dest`, reconstructing the project tree: each asset at
-    /// `dest/<pathname>` with its `.meta` written as `dest/<pathname>.meta`. Returns the extraction
-    /// report (counts, any skipped/unsafe entries). Existing files are overwritten.
+    /// `dest/<pathname>` with its `.meta` written as `dest/<pathname>.meta`. Files already in `dest`
+    /// are overwritten, but no entry overwrites another: on a case-insensitive filesystem `A.txt`
+    /// and `a.txt` are one file, which goes to the first. That, like a name the filesystem refuses,
+    /// is recorded in the report and extraction continues. `Err` means `dest` itself is unusable.
     pub fn extract(&self, dest: &Path) -> Result<ExtractReport> {
+        std::fs::create_dir_all(dest).with_context(|| format!("creating {}", dest.display()))?;
         let mut report = ExtractReport::default();
+        // What this run has created: canonical path (the filesystem's own idea of which names are
+        // the same) -> the pathname it was created for.
+        let mut created: HashMap<PathBuf, String> = HashMap::new();
         for e in self.entries.values() {
             let Some(rel) = e.pathname.as_deref() else {
                 report.skipped_no_pathname += 1;
@@ -405,29 +411,75 @@ impl UnityPackage {
                 continue;
             };
             if let Some(asset) = e.asset.as_deref() {
-                if let Some(parent) = target.parent() {
-                    std::fs::create_dir_all(parent)
-                        .with_context(|| format!("creating {}", parent.display()))?;
+                if !write_entry(&target, asset, rel, &mut created, &mut report) {
+                    continue;
                 }
-                std::fs::write(&target, asset)
-                    .with_context(|| format!("writing {}", target.display()))?;
                 report.files_written += 1;
                 report.bytes_written += asset.len() as u64;
 
                 if let Some(meta) = e.meta.as_deref() {
                     let meta_path = append_ext(&target, "meta");
-                    std::fs::write(&meta_path, meta)
-                        .with_context(|| format!("writing {}", meta_path.display()))?;
-                    report.meta_written += 1;
+                    let rel = format!("{rel}.meta");
+                    if write_entry(&meta_path, meta, &rel, &mut created, &mut report) {
+                        report.meta_written += 1;
+                    }
                 }
             } else {
-                // Folder entry: materialize the directory so empty folders survive.
-                std::fs::create_dir_all(&target)
-                    .with_context(|| format!("creating {}", target.display()))?;
-                report.folders_created += 1;
+                // Folder entry: materialize the directory so empty folders survive. Two spellings
+                // of one folder merge, which loses nothing.
+                match std::fs::create_dir_all(&target).and_then(|()| target.canonicalize()) {
+                    Ok(path) => {
+                        if created.insert(path, rel.to_string()).is_none() {
+                            report.folders_created += 1;
+                        }
+                    }
+                    Err(e) => report.fail(rel, &e),
+                }
             }
         }
         Ok(report)
+    }
+}
+
+/// Write one file of an extraction and note it in `created`. Returns `false`, with the reason in
+/// `report`, if an earlier entry owns that file or it cannot be written.
+fn write_entry(
+    target: &Path,
+    bytes: &[u8],
+    rel: &str,
+    created: &mut HashMap<PathBuf, String>,
+    report: &mut ExtractReport,
+) -> bool {
+    if let Ok(existing) = target.canonicalize()
+        && let Some(kept) = created.get(&existing)
+    {
+        report.collisions.push(ExtractCollision {
+            path: rel.to_string(),
+            kept: kept.clone(),
+        });
+        return false;
+    }
+    let write = || {
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(target, bytes)?;
+        // Writing to a Windows device name (`NUL`) succeeds without creating anything.
+        let path = target.canonicalize()?;
+        if !path.is_file() {
+            return Err(std::io::Error::other("the name does not denote a file"));
+        }
+        Ok(path)
+    };
+    match write() {
+        Ok(path) => {
+            created.insert(path, rel.to_string());
+            true
+        }
+        Err(e) => {
+            report.fail(rel, &e);
+            false
+        }
     }
 }
 
@@ -524,6 +576,35 @@ pub struct ExtractReport {
     /// Pathnames rejected as not cleanly project-relative: absolute POSIX paths, Windows drive /
     /// UNC roots, or `..` traversal. These are never legitimate project assets.
     pub skipped_unsafe: Vec<String>,
+    /// Files not written because an earlier entry already produced that file.
+    pub collisions: Vec<ExtractCollision>,
+    /// Files and folders the filesystem refused.
+    pub failed: Vec<ExtractFailure>,
+}
+
+impl ExtractReport {
+    fn fail(&mut self, path: &str, error: &std::io::Error) {
+        self.failed.push(ExtractFailure {
+            path: path.to_string(),
+            error: error.to_string(),
+        });
+    }
+}
+
+/// Two pathnames that are the same file on the destination filesystem.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtractCollision {
+    /// The pathname that was not written.
+    pub path: String,
+    /// The pathname whose contents are in the file.
+    pub kept: String,
+}
+
+/// A pathname that could not be written.
+#[derive(Debug, Clone, Serialize)]
+pub struct ExtractFailure {
+    pub path: String,
+    pub error: String,
 }
 
 /// Extract the asset path from a `pathname` member: the first non-empty line, trimmed. Unity

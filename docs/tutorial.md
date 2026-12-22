@@ -43,11 +43,13 @@ Start by looking at the model's structure, units, and orientation:
 cargo run -p avatar-cli -- fbx inspect model.fbx
 ```
 
-It prints the FBX format version, the unit scale and up-axis (flagged with `[!]` when they don't
-match Unity's expectation — Unity imports centimetres, i.e. a unit scale of `100.0`, and Y-up), the
+It prints the FBX format version, the unit scale (centimetres per file unit: `1` is a centimetre file
+and `100` a metre file, both normal exports that Unity converts) and the up-axis, each flagged with
+`[!]` when it is unusual (a scale that is no standard unit, or anything but Y-up), the
 object counts (models / geometries / materials / bone-like nodes), and the model hierarchy as a
 tree. This is the first thing to check when an imported avatar comes in at the wrong size or rotated
-ninety degrees — those are almost always a unit-scale or up-axis mismatch you can see here.
+ninety degrees. If the unit scale looks normal but the size is wrong, check the importer's **Convert
+Units** and **Scale Factor** and the transforms applied on export.
 
 ## 2. Check the armature — `avatar armature check`
 
@@ -261,7 +263,7 @@ make it the preview loop for the PhysBone commands above. See [`reference/render
 with OSC enabled; `osc query` is fully offline.
 
 ```sh
-avatar osc send VRCEmote 3                 # set /avatar/parameters/VRCEmote (auto bool/int/float)
+avatar osc send VRCEmote 3                 # set /avatar/parameters/VRCEmote (auto int/bool/float; --type forces)
 avatar osc input Vertical 0.5              # /input axis, -1..1
 avatar osc input Jump true                 # /input button
 avatar osc monitor --seconds 5            # print the parameters VRChat broadcasts

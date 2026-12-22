@@ -19,9 +19,10 @@
 //!   rest pose and breaking the bind pose Unity reads to build the humanoid. A correct reparent
 //!   recomposes the local transform against the new parent — including the PreRotation/pivots
 //!   Mixamo/Maya rigs emit — which is geometry work (Blender territory, PLAN §8).
-//! * **Scale / orientation normalization** — a non-standard `UnitScaleFactor` or non-Y-up `UpAxis`
-//!   cannot be fixed by relabeling the metadata: that would misrepresent un-transformed geometry.
-//!   The correct fix re-transforms skinned data, which is Blender territory (PLAN §8).
+//! * **Scale / orientation normalization** — an odd `UnitScaleFactor` (see [`unit_name`]) or
+//!   non-Y-up `UpAxis` cannot be fixed by relabeling the metadata: that would misrepresent
+//!   un-transformed geometry. The correct fix re-transforms skinned data, which is Blender
+//!   territory (PLAN §8).
 
 use std::collections::BTreeMap;
 
@@ -45,7 +46,8 @@ pub enum RepairEdit {
         to_parent: String,
         to_parent_id: i64,
     },
-    /// `UnitScaleFactor` is non-standard. *(flagged — needs a geometry transform, not a relabel)*
+    /// `UnitScaleFactor` is no real unit of length (see [`unit_name`]). *(flagged — needs a geometry
+    /// transform, not a relabel)*
     NormalizeScale { from_unit_scale: f64 },
     /// `UpAxis` is not Y-up. *(flagged — needs a geometry transform, not a relabel)*
     NormalizeOrientation { from_up_axis: i32 },
@@ -74,8 +76,9 @@ impl RepairEdit {
                  not a metadata relabel"
             ),
             RepairEdit::NormalizeScale { from_unit_scale } => format!(
-                "UnitScaleFactor is {from_unit_scale} (Unity expects 100) — needs a scale transform, \
-                 not a metadata relabel"
+                "UnitScaleFactor is {from_unit_scale} cm per unit, which is no standard unit (1 = \
+                 centimetres, 100 = metres) — Unity scales the model by it, so check its size; a \
+                 fix needs a scale transform, not a metadata relabel"
             ),
             RepairEdit::NormalizeOrientation { from_up_axis } => format!(
                 "UpAxis is {from_up_axis} (Unity expects Y-up = 1) — needs a rotation transform, \
@@ -105,6 +108,31 @@ impl RepairPlan {
     pub fn flagged(&self) -> impl Iterator<Item = &RepairEdit> {
         self.edits.iter().filter(|e| !e.is_native())
     }
+}
+
+/// The unit of length an FBX `UnitScaleFactor` stands for, or `None` if it is not one that modelling
+/// tools work in.
+///
+/// The factor is the size of one file unit in **centimetres** ([`FbxSystemUnit`]). Every unit here is
+/// a normal export: Unity's *Convert Units* turns the file's unit into metres ([`fileScale`]), and
+/// Blender writes 1 or 100 depending on its *Apply Scalings* option. Any other factor means some
+/// scale was mixed into the unit, and the model will likely import at an unexpected size.
+///
+/// [`FbxSystemUnit`]: https://help.autodesk.com/cloudhelp/2020/ENU/FBX-API-Reference/cpp_ref/class_fbx_system_unit.html
+/// [`fileScale`]: https://docs.unity3d.com/ScriptReference/ModelImporter-fileScale.html
+pub fn unit_name(unit_scale_factor: f64) -> Option<&'static str> {
+    [
+        (0.1, "millimetres"),
+        (1.0, "centimetres"),
+        (2.54, "inches"),
+        (10.0, "decimetres"),
+        (30.48, "feet"),
+        (91.44, "yards"),
+        (100.0, "metres"),
+    ]
+    .into_iter()
+    .find(|(cm, _)| (unit_scale_factor / cm - 1.0).abs() < 1e-4)
+    .map(|(_, name)| name)
 }
 
 /// Diagnose `scene` and produce a [`RepairPlan`]: canonical renames + conservative topology
@@ -170,7 +198,7 @@ pub fn plan_repairs(scene: &FbxScene) -> RepairPlan {
 
     // 3. Normalization — report-only flags (see module docs).
     if let Some(v) = scene.global_settings.unit_scale_factor
-        && (v - 100.0).abs() > f64::EPSILON
+        && unit_name(v).is_none()
     {
         edits.push(RepairEdit::NormalizeScale { from_unit_scale: v });
     }
@@ -260,7 +288,7 @@ mod tests {
     }
 
     /// A Mixamo-named rig with all required bones, but `LeftHand` (7) mis-parented onto `Hips` (1)
-    /// instead of `LeftForeArm` (6), and non-standard units/axis.
+    /// instead of `LeftForeArm` (6), an odd unit scale, and a Z-up axis.
     fn broken_scene() -> FbxScene {
         let objects = vec![
             bone(1, "mixamorig:Hips"),
@@ -300,7 +328,7 @@ mod tests {
         FbxScene {
             version: 7400,
             global_settings: GlobalSettings {
-                unit_scale_factor: Some(1.0), // non-standard
+                unit_scale_factor: Some(8.0), // no real unit
                 up_axis: Some(2),             // Z-up, non-standard
                 front_axis: None,
             },
@@ -378,6 +406,28 @@ mod tests {
         );
         // Only the 16 renames are applied natively.
         assert_eq!(plan.native().count(), 16);
+    }
+
+    /// Centimetres (1) and metres (100) are both everyday exports that Unity converts.
+    #[test]
+    fn only_odd_unit_scales_are_flagged() {
+        let mut scene = broken_scene();
+        for (factor, flagged) in [
+            (1.0, false),
+            (100.0, false),
+            (2.54, false),
+            (0.01, true),
+            (8.0, true),
+            (0.0, true),
+            (-1.0, true),
+            (f64::NAN, true),
+        ] {
+            scene.global_settings.unit_scale_factor = Some(factor);
+            let found = plan_repairs(&scene)
+                .flagged()
+                .any(|e| matches!(e, RepairEdit::NormalizeScale { .. }));
+            assert_eq!(found, flagged, "UnitScaleFactor {factor}");
+        }
     }
 
     #[test]

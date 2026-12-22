@@ -41,9 +41,9 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 use std::io;
-use std::net::{ToSocketAddrs, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs, UdpSocket};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use rosc::{OscMessage, OscPacket};
 
 pub mod capture;
@@ -71,7 +71,7 @@ pub const VRCHAT_SEND_PORT: u16 = 9001;
 pub struct ParamClient {
     socket: UdpSocket,
     /// Where VRChat listens — the destination for our sends.
-    target: std::net::SocketAddr,
+    target: SocketAddr,
     buf: Vec<u8>,
 }
 
@@ -82,20 +82,42 @@ impl ParamClient {
     /// `127.0.0.1:9001`); `target` is where VRChat listens for our messages (default
     /// `127.0.0.1:9000`).
     pub fn new<L: ToSocketAddrs, T: ToSocketAddrs>(listen: L, target: T) -> Result<ParamClient> {
-        let socket = UdpSocket::bind(listen).context("binding OSC receive socket")?;
+        // VRChat speaks IPv4, but `localhost` resolves to `::1` first on Windows.
+        let mut listen: Vec<SocketAddr> = listen
+            .to_socket_addrs()
+            .context("resolving OSC listen address")?
+            .collect();
+        listen.sort_by_key(SocketAddr::is_ipv6);
+        let socket = UdpSocket::bind(&listen[..]).context("binding OSC receive socket")?;
         socket
             .set_nonblocking(true)
             .context("setting OSC socket non-blocking")?;
-        let target = target
-            .to_socket_addrs()
-            .context("resolving OSC target address")?
-            .next()
-            .context("OSC target address resolved to nothing")?;
+        // A socket can only reach addresses of its own family. If the target has none, keep its
+        // first address: receiving still works, and a send reports the failure.
+        let local = socket.local_addr().context("OSC socket local addr")?;
+        let targets = resolve(target)?;
+        let target = *targets
+            .iter()
+            .find(|a| a.is_ipv4() == local.is_ipv4())
+            .unwrap_or(&targets[0]);
         Ok(ParamClient {
             socket,
             target,
             buf: vec![0u8; 65_535],
         })
+    }
+
+    /// A send-only client: an ephemeral local port of whichever address family `target` has,
+    /// preferring IPv4 (what VRChat listens on).
+    pub fn sender<T: ToSocketAddrs>(target: T) -> Result<ParamClient> {
+        let targets = resolve(target)?;
+        let target = *targets.iter().find(|a| a.is_ipv4()).unwrap_or(&targets[0]);
+        let any: IpAddr = if target.is_ipv4() {
+            Ipv4Addr::UNSPECIFIED.into()
+        } else {
+            Ipv6Addr::UNSPECIFIED.into()
+        };
+        ParamClient::new((any, 0), target)
     }
 
     /// Connect with VRChat's default ports — receive on `127.0.0.1:9001`, send to `127.0.0.1:9000`.
@@ -107,13 +129,13 @@ impl ParamClient {
     }
 
     /// The address sends are aimed at (where VRChat listens).
-    pub fn target(&self) -> std::net::SocketAddr {
+    pub fn target(&self) -> SocketAddr {
         self.target
     }
 
     /// The local address the receive socket is bound to (useful when bound to port 0 and the
     /// real port must be advertised, e.g. over OSCQuery).
-    pub fn local_addr(&self) -> Result<std::net::SocketAddr> {
+    pub fn local_addr(&self) -> Result<SocketAddr> {
         self.socket.local_addr().context("OSC socket local addr")
     }
 
@@ -123,7 +145,7 @@ impl ParamClient {
             .map_err(|e| anyhow::anyhow!("encoding OSC message: {e:?}"))?;
         self.socket
             .send_to(&bytes, self.target)
-            .context("sending OSC datagram")?;
+            .with_context(|| format!("sending OSC datagram to {}", self.target))?;
         Ok(())
     }
 
@@ -173,6 +195,18 @@ impl ParamClient {
         }
         Ok(out)
     }
+}
+
+/// Every address `target` names; never empty.
+fn resolve(target: impl ToSocketAddrs) -> Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = target
+        .to_socket_addrs()
+        .context("resolving OSC target address")?
+        .collect();
+    if addrs.is_empty() {
+        bail!("OSC target address resolved to nothing");
+    }
+    Ok(addrs)
 }
 
 /// Pull every `/avatar/parameters/*` update out of an OSC packet (recursing into bundles). Pure —
@@ -245,6 +279,36 @@ mod tests {
         assert_eq!(updates.len(), 1);
         assert_eq!(updates[0].name, "Grounded");
         assert_eq!(updates[0].value, ParamValue::Bool(true));
+    }
+
+    /// `localhost` on Windows resolves to `[::1, 127.0.0.1]`; an IPv4 socket sending to the first
+    /// fails with error 10047.
+    #[test]
+    fn target_matches_the_socket_address_family() {
+        let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+        receiver
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let v4 = receiver.local_addr().unwrap();
+        let v6 = SocketAddr::from((Ipv6Addr::LOCALHOST, v4.port()));
+        let both = [v6, v4];
+
+        for client in [
+            ParamClient::new("127.0.0.1:0", &both[..]).unwrap(),
+            ParamClient::sender(&both[..]).unwrap(),
+        ] {
+            assert_eq!(client.target(), v4);
+            client.send_param("Foo", ParamValue::Int(1)).unwrap();
+            let mut buf = [0u8; 64];
+            assert!(receiver.recv(&mut buf).unwrap() > 0);
+        }
+        // Listening on a dual-stack name picks IPv4 too: that is where VRChat sends.
+        let any_port = [
+            SocketAddr::from((Ipv6Addr::LOCALHOST, 0)),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
+        ];
+        let listener = ParamClient::new(&any_port[..], v4).unwrap();
+        assert!(listener.local_addr().unwrap().is_ipv4());
     }
 
     #[test]

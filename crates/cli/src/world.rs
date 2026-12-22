@@ -243,7 +243,7 @@ fn load_fbx(path: &Path, meta_scale: (f32, bool)) -> Option<FbxAsset> {
     let doc = avatar_fbx::FbxDocument::load(path).ok()?;
     let scene = doc.scene();
     let up = up_axis_correction(scene.global_settings.up_axis);
-    let usf = scene.global_settings.unit_scale_factor.unwrap_or(100.0) as f32;
+    let usf = scene.global_settings.unit_scale_factor.unwrap_or(1.0) as f32;
     let (global_scale, use_file_scale) = meta_scale;
     // Unity: with "Convert Units" on, file units (FBX cm base → UnitScaleFactor/100 metres) scale the
     // model; off, only the global scale factor applies.

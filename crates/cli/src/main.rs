@@ -31,6 +31,69 @@
 
 use std::process::ExitCode;
 
+/// Stdout and stderr writers behind this crate's `print!` family. The standard macros panic when a
+/// write fails, which is what happens when the reader of a pipe goes away (`avatar … | head -1`).
+/// These drop the output instead and let the command finish: files still get written and the exit
+/// code still means something. Any other write error (a full disk) fails the command from `main`.
+mod output {
+    use std::fmt::Arguments;
+    use std::io::{self, ErrorKind, Write as _};
+    use std::sync::OnceLock;
+
+    /// The first stdout write error; nothing more is written after it.
+    static STDOUT_ERROR: OnceLock<io::Error> = OnceLock::new();
+
+    /// Whether stdout stopped accepting output. Commands that run until interrupted check this.
+    pub fn stdout_closed() -> bool {
+        STDOUT_ERROR.get().is_some()
+    }
+
+    pub fn stdout(text: Arguments, newline: bool) {
+        if stdout_closed() {
+            return;
+        }
+        let mut out = io::stdout().lock();
+        let written = out.write_fmt(text);
+        let written = written.and_then(|()| out.write_all(if newline { b"\n" } else { b"" }));
+        if let Err(e) = written {
+            let _ = STDOUT_ERROR.set(e);
+        }
+    }
+
+    /// Diagnostics. A failure here has nowhere left to be reported.
+    pub fn stderr(text: Arguments) {
+        let mut err = io::stderr().lock();
+        let _ = err.write_fmt(text);
+        let _ = err.write_all(b"\n");
+    }
+
+    /// Flush stdout and return the write error of this run, unless it was just a closed pipe.
+    pub fn finish() -> Result<(), &'static io::Error> {
+        if !stdout_closed()
+            && let Err(e) = io::stdout().flush()
+        {
+            let _ = STDOUT_ERROR.set(e);
+        }
+        match STDOUT_ERROR.get() {
+            Some(e) if e.kind() != ErrorKind::BrokenPipe => Err(e),
+            _ => Ok(()),
+        }
+    }
+}
+
+// Shadow the standard macros for the whole crate; must stay above the `mod` lines below.
+macro_rules! print {
+    ($($arg:tt)*) => { $crate::output::stdout(::std::format_args!($($arg)*), false) };
+}
+macro_rules! println {
+    () => { $crate::output::stdout(::std::format_args!(""), true) };
+    ($($arg:tt)*) => { $crate::output::stdout(::std::format_args!($($arg)*), true) };
+}
+macro_rules! eprintln {
+    () => { $crate::output::stderr(::std::format_args!("")) };
+    ($($arg:tt)*) => { $crate::output::stderr(::std::format_args!($($arg)*)) };
+}
+
 mod cmd;
 mod project_input;
 mod render_scene;
@@ -114,13 +177,15 @@ enum Command {
 }
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("error: {e:#}");
-            ExitCode::FAILURE
-        }
+    let code = run().unwrap_or_else(|e| {
+        eprintln!("error: {e:#}");
+        ExitCode::FAILURE
+    });
+    if let Err(e) = output::finish() {
+        eprintln!("error: writing to stdout: {e}");
+        return ExitCode::FAILURE;
     }
+    code
 }
 
 fn run() -> Result<ExitCode> {

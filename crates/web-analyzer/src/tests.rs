@@ -195,6 +195,7 @@ fn analyzes_synthetic_humanoid() {
     assert!(json["stats"]["pc_overall"].is_string());
     assert_eq!(json["global_settings"]["up_axis"], 1);
     assert_eq!(json["global_settings"]["unit_scale_factor"], 1.0);
+    assert!(json["global_settings"]["unit"].is_string());
     assert!(json["global_settings"]["front_axis"].is_null());
     assert_eq!(json["meshes"].as_array().unwrap().len(), 0);
     let tree = json["bone_tree"].as_array().unwrap();

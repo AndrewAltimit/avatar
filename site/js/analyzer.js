@@ -244,13 +244,11 @@ function collectIssues(report) {
       'VRChat expects exactly one armature root; extra roots (', h('code', {}, a.armature_roots.join(', ')),
       ') will not follow the avatar and confuse the humanoid mapper.');
   }
-  if (g.unit_scale_factor != null && Math.abs(g.unit_scale_factor - 100) > 1e-6) {
-    push('warn', `Unit scale factor is ${g.unit_scale_factor}, not 100`,
-      'FBX units are centimetres at scale 100 (Unity\'s and Blender\'s convention). Unity applies a ',
-      'file scale of ', h('code', {}, (g.unit_scale_factor / 100).toPrecision(4)),
-      ' on import (or 0.01 with "convert units" off) — the avatar imports at the wrong size, and VRChat\'s ',
-      'eye height / performance checks assume roughly human scale. Re-export with "apply unit scale" or ',
-      'fix the import scale factor in Unity.');
+  if (g.unit_scale_factor != null && !g.unit) {
+    push('warn', `Unit scale factor is ${g.unit_scale_factor}, which is no standard unit`,
+      'It is the size of one file unit in centimetres: 1 is a centimetre and 100 a metre, and Unity converts ',
+      'either. This value suggests an object scale was mixed into the unit, so the avatar may import at an ',
+      'unexpected size. Check its height in Unity, or apply the scale and re-export.');
   }
   if (g.up_axis != null && g.up_axis !== 1) {
     push('info', `Up axis is ${AXIS_NAMES[g.up_axis] ?? g.up_axis}, not Y`,

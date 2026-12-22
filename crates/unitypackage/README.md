@@ -30,8 +30,10 @@ Dependencies stay light: `flate2` (already in the graph via fbxcel), `tar`, and
   vs SDK3 is read from the plugin DLLs (`VRCSDK2.dll` vs `VRCSDK3*.dll`) and VPM package paths, not
   the date-based `VRCSDK/version.txt`.
 - `UnityPackage::extract(dest)` → `ExtractReport` — reconstruct the project tree. Refuses paths that
-  are not cleanly project-relative (absolute POSIX, UNC, `..`, or a `:` in any segment — a Windows drive or an NTFS stream); old SDK
-  exports leak absolute paths to bundled editor DLLs that are not project assets.
+  are not cleanly project-relative (absolute POSIX, UNC, `..`, or a `:` in any segment — a Windows
+  drive or an NTFS stream); old SDK exports leak absolute paths to bundled editor DLLs that are not
+  project assets. Entries that land on the same file (`collisions`) or that the filesystem refuses
+  (`failed`) are reported, and the rest is still extracted.
 - `UnityPackage::into_source()` → `(MemorySource, skipped)` — the package as an in-memory project, so
   `avatar lint|stats|describe pkg.unitypackage` work without extracting. Same path safety rule.
 - `UnityPackage::overlap(&other)` → `OverlapReport` — GUID collisions (flagged `identical` when the
