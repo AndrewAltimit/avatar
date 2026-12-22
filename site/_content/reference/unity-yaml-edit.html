@@ -3,7 +3,7 @@
   <h1>Editing Unity YAML</h1>
   <p class="lede">
     The <em>modify</em> counterpart to the read-only lint/stats/describe surface:
-    <code>avatar_unity_yaml::EditableUnityFile</code> and <code>avatar asset set</code> edit an
+    <code>avatar_unity_yaml::EditableUnityFile</code> and <code>avatar asset list|get|set</code> inspect and edit an
     <strong>existing</strong> Unity asset (<code>.asset</code>, <code>.controller</code>, <code>.prefab</code>,
     <code>.anim</code>, <code>.unity</code>) while preserving every byte they don't touch. Full text:
     <code>docs/reference/unity-yaml-edit.md</code>.
@@ -26,7 +26,7 @@
     range &mdash; is replaced, and the result is re-parsed; a splice that produced malformed YAML fails loudly
     instead of writing a broken asset. Every <code>&amp;fileID</code>, every reference, indentation, key order,
     the <code>%YAML</code>/<code>%TAG</code> preamble, even CRLF line endings survive untouched because they
-    are never rewritten. Round-trip tests against the fixture corpus pin exactly this: a no-op load&rarr;emit
+    are never rewritten; inserted text takes the file's own line ending. Round-trip tests against the fixture corpus pin exactly this: a no-op load&rarr;emit
     is the identity, and a single-value edit changes exactly one line.
   </p>
 </section>
@@ -41,7 +41,7 @@
     (<code>m_Script/guid</code>). Examples: <code>m_Name</code> &middot; <code>parameters/2/saved</code>
     &middot; <code>m_ChildStates/0/m_State</code>. The scanner handles Unity's quirks: sequences at the
     key's own indent, a sequence element's first field inline on the <code>- </code> line, and flow-map
-    (<code>- {fileID: N}</code>) elements.
+    (<code>- {fileID: N}</code>) elements, and values Unity wraps onto a second line.
   </p>
 </section>
 
@@ -52,7 +52,9 @@
     <code>0.0</code>, <code>1</code>/<code>0</code> bools) and reaches subfields inside an inline reference;
     <code>set_reference</code> replaces a whole <code>{&hellip;}</code> reference &mdash; the canonical
     "swap an animation" edit &mdash; and can add a <code>guid</code> a local reference lacked. Errors are
-    structured <code>anyhow</code> messages, never panics.
+    structured <code>anyhow</code> messages, never panics. Strings are quoted the way Unity quotes them:
+    plain unless YAML would read them back differently (<code>'Hat: red'</code>), with
+    <code>\u</code> escapes for non-ASCII text.
   </p>
   <pre><code>let mut file = EditableUnityFile::parse(&amp;text)?;
 let doc = file.doc_by_file_id(110200002).unwrap();  // select by &amp;fileID anchor
@@ -60,7 +62,11 @@ file.set_scalar(doc, &amp;parse_path("m_WriteDefaultValues"), Scalar::Int(1))?;
 file.set_reference(doc, &amp;parse_path("m_Motion"), 7400000, Some("&hellip;32 hex&hellip;"), 2)?;
 let edited = file.into_string();</code></pre>
   <p>The same edits from the CLI:</p>
-  <div class="cli"><code># Rename (single-doc file, --doc optional). Default output is stdout: a pure preview.
+  <div class="cli"><code># Look first (read-only, --json available): the documents, then one value.
+avatar asset list Hands.controller
+avatar asset get Hands.controller --doc 110200002 --path m_Motion
+
+# Rename (single-doc file, --doc optional). Default output is stdout: a pure preview.
 avatar asset set Parameters.asset --path m_Name --value Hands
 
 # Multi-document file: pick the document by its fileID anchor; write in place.
@@ -71,9 +77,10 @@ avatar asset set Hands.controller --doc 110600000 --path m_BlendParameter \
 avatar asset set Hands.controller --doc 110200002 --path m_Motion \
   --ref 7400000 --ref-guid 1234567890abcdef1234567890abcdef --ref-type 2</code></div>
   <p>
-    <code>--value</code> type is inferred (int &rarr; float &rarr; bool &rarr; string); force it with
-    <code>--type</code>. Writes go through the shared <code>WriteGuard</code>: stdout by default,
-    <code>-o &lt;file&gt;</code> to write (no clobber without <code>--force</code>), <code>--dry-run</code>
+    <code>--value</code> is written exactly as typed, quoted only where YAML needs it; convert to Unity's
+    stored form with <code>--type</code> (a boolean field needs <code>1</code>/<code>0</code> or
+    <code>--type bool</code>). Writes go through the shared <code>WriteGuard</code>: stdout by default,
+    <code>-o &lt;file&gt;</code> to write (atomic; no clobber without <code>--force</code>), <code>--dry-run</code>
     to report without touching the filesystem, <code>--json</code> for a machine-readable report.
     Mutation stays on the CLI behind the guard &mdash; it is deliberately not exposed over the read-only
     <a href="mcp.html">MCP server</a>.

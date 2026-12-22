@@ -67,6 +67,8 @@ use std::ops::Range;
 
 use anyhow::{Context, Result, bail};
 
+use yaml_rust2::YamlLoader;
+
 use crate::{UnityFile, parse_header};
 
 /// A scalar value to write, rendered the way Unity serializes it.
@@ -78,25 +80,155 @@ pub enum Scalar<'a> {
     Float(f64),
     /// A boolean. Unity serializes bools as `1`/`0`, so that is what is written.
     Bool(bool),
-    /// A string, written unquoted (the common case for `m_Name`, GUIDs, hierarchy paths). Must not
-    /// contain a newline.
+    /// A string, written the way Unity writes it: plain where YAML allows (the common case for
+    /// `m_Name`, GUIDs, hierarchy paths), quoted otherwise (see [`quote_scalar`]). Must not contain
+    /// a newline.
     Str(&'a str),
 }
 
 impl Scalar<'_> {
-    /// Render to the exact token Unity would write.
+    /// Render to the token Unity would write in block context.
+    #[cfg(test)]
     fn render(&self) -> Result<String> {
+        self.render_in(false)
+    }
+
+    /// Render to the exact token Unity would write; `flow` when the value sits inside a `{…}` map,
+    /// where more characters need quoting.
+    fn render_in(&self, flow: bool) -> Result<String> {
         Ok(match self {
             Scalar::Int(i) => i.to_string(),
+            Scalar::Float(f) if !f.is_finite() => {
+                bail!("{f} is not a finite number; Unity cannot load it")
+            }
             Scalar::Float(f) => fmt_unity_f64(*f),
             Scalar::Bool(b) => if *b { "1" } else { "0" }.to_string(),
             Scalar::Str(s) => {
                 if s.contains('\n') {
                     bail!("string value contains a newline; a scalar must be a single line");
                 }
-                (*s).to_string()
+                quote(s, flow)
             }
         })
+    }
+}
+
+/// Render a string as the YAML scalar Unity's serializer writes for it in a `key: value` line.
+///
+/// Unity's writer is libyaml: a string stays **plain** unless that would change how it reads back
+/// (a leading indicator such as `@`/`'`/`{`, a `: ` or ` #` inside, leading/trailing spaces), then
+/// it is **single-quoted**; control and non-ASCII characters force a **double-quoted** string with
+/// `\u` escapes. Like Unity, it does *not* quote text that merely looks like a number or boolean,
+/// and an empty string is written as nothing.
+///
+/// ```
+/// use avatar_unity_yaml::quote_scalar;
+///
+/// assert_eq!(quote_scalar("Armature/Hat"), "Armature/Hat");
+/// assert_eq!(quote_scalar("007"), "007");
+/// assert_eq!(quote_scalar("Hat: red"), "'Hat: red'");
+/// assert_eq!(quote_scalar("\u{5e3d}"), "\"\\u5E3D\"");
+/// ```
+pub fn quote_scalar(s: &str) -> String {
+    quote(s, false)
+}
+
+fn quote(s: &str, flow: bool) -> String {
+    if s.chars().any(|c| !(' '..='~').contains(&c)) {
+        return double_quote(s);
+    }
+    let b = s.as_bytes();
+    let blank_at = |i: usize| b.get(i).is_none_or(|c| *c == b' ');
+    let leading = match b.first() {
+        None => flow,
+        Some(b' ') => true,
+        Some(b'-' | b'?' | b':') => blank_at(1),
+        Some(c) => b"#,[]{}&*!|>'\"%@`".contains(c),
+    };
+    let inner = b.iter().enumerate().any(|(i, c)| match c {
+        b':' => flow || blank_at(i + 1),
+        b'#' => i > 0 && b[i - 1] == b' ',
+        b',' | b'?' | b'[' | b']' | b'{' | b'}' => flow,
+        _ => false,
+    });
+    let marker = s.starts_with("---") || s.starts_with("...");
+    if leading || inner || marker || s.ends_with(' ') {
+        format!("'{}'", s.replace('\'', "''"))
+    } else {
+        s.to_string()
+    }
+}
+
+fn double_quote(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ' '..='~' => out.push(c),
+            _ => out.push_str(&match c as u32 {
+                n @ 0..=0xff => format!("\\x{n:02X}"),
+                n @ 0x100..=0xffff => format!("\\u{n:04X}"),
+                n => format!("\\U{n:08X}"),
+            }),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The text a raw scalar token stands for: quotes and escapes undone, wrapped lines folded.
+fn decode_scalar(raw: &str) -> String {
+    if !(raw.starts_with(['\'', '"', '|', '>']) || raw.contains('\n')) {
+        return raw.to_string();
+    }
+    YamlLoader::load_from_str(&format!("k: {raw}\n"))
+        .ok()
+        .and_then(|docs| docs.first()?["k"].as_str().map(str::to_string))
+        .unwrap_or_else(|| raw.to_string())
+}
+
+/// What kind of value [`EditableUnityFile::get`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    /// A plain or quoted scalar.
+    Scalar,
+    /// An inline `{fileID: …}` reference.
+    Reference,
+    /// Any other mapping, inline (`{x: 0, y: 0}`) or block.
+    Mapping,
+    /// A list, inline (`[]`) or block.
+    Sequence,
+}
+
+impl ValueKind {
+    /// Lower-case name, for reports.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ValueKind::Scalar => "scalar",
+            ValueKind::Reference => "reference",
+            ValueKind::Mapping => "mapping",
+            ValueKind::Sequence => "sequence",
+        }
+    }
+}
+
+/// A value read by [`EditableUnityFile::get`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssetValue {
+    pub kind: ValueKind,
+    /// The exact file text of the value (for a block, its lines without the final line ending).
+    pub raw: String,
+}
+
+impl AssetValue {
+    /// The string a scalar stands for, unquoted — what [`Scalar::Str`] would write back. `None`
+    /// for anything but a scalar.
+    pub fn scalar(&self) -> Option<String> {
+        (self.kind == ValueKind::Scalar).then(|| decode_scalar(&self.raw))
     }
 }
 
@@ -172,12 +304,14 @@ pub struct EditableUnityFile {
     docs: Vec<DocSpan>,
 }
 
-/// One physical line within a body, with byte offsets into the file text. `content_start` is the
-/// offset of the first non-space byte; `end` excludes the trailing newline (and a `\r` before it).
+/// One logical line within a body, with byte offsets into the file text: a physical line plus any
+/// lines Unity wrapped its value onto. `content_start` is the offset of the first non-space byte;
+/// `end` excludes the trailing newline (and a `\r` before it); `next` is where the next line starts.
 #[derive(Debug, Clone, Copy)]
 struct Line {
     content_start: usize,
     end: usize,
+    next: usize,
     indent: usize,
 }
 
@@ -185,6 +319,90 @@ impl Line {
     fn nonblank(&self) -> bool {
         self.content_start < self.end
     }
+}
+
+/// Byte length of the leading `- ` markers (and the spaces after them) of a line's content.
+fn dash_prefix(content: &str) -> usize {
+    let mut at = 0;
+    while content[at..].starts_with("- ") {
+        at += 1;
+        at += content[at..].len() - content[at..].trim_start_matches(' ').len();
+    }
+    at
+}
+
+/// Byte length of the quoted scalar `s` starts with, or `None` if it does not start with a quote or
+/// is not closed.
+fn quoted_len(s: &str) -> Option<usize> {
+    let b = s.as_bytes();
+    let q = *b.first().filter(|c| matches!(c, b'\'' | b'"'))?;
+    let mut i = 1;
+    while i < b.len() {
+        if q == b'"' && b[i] == b'\\' {
+            i += 1;
+        } else if b[i] == q {
+            if q == b'"' || b.get(i + 1) != Some(&q) {
+                return Some(i + 1);
+            }
+            i += 1; // '' is an escaped quote
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Offset of the `:` ending the mapping key `content` starts with, if it is a `key: value` line.
+fn key_colon(content: &str) -> Option<usize> {
+    if content.starts_with(['{', '[']) {
+        return None;
+    }
+    let from = if content.starts_with(['\'', '"']) {
+        quoted_len(content)?
+    } else {
+        0
+    };
+    let b = content.as_bytes();
+    let colon = (from..b.len())
+        .find(|&i| b[i] == b':' && matches!(b.get(i + 1), None | Some(b' ' | b'\r' | b'\n')))?;
+    (from == 0 || colon == from).then_some(colon)
+}
+
+/// Scan the inline collection `s` starts with: the offsets of its top-level commas, and of its
+/// closing bracket. `None` if it is not closed within `s`.
+fn scan_flow(s: &str) -> Option<(Vec<usize>, usize)> {
+    let b = s.as_bytes();
+    let (mut depth, mut commas, mut i) = (0usize, Vec::new(), 0);
+    let mut token_start = true; // a quote only opens a string at the start of a token
+    while i < b.len() {
+        match b[i] {
+            b'\'' | b'"' if token_start => {
+                i += quoted_len(&s[i..])?;
+                token_start = false;
+                continue;
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                token_start = true;
+            }
+            b'}' | b']' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some((commas, i));
+                }
+            }
+            b',' => {
+                if depth == 1 {
+                    commas.push(i);
+                }
+                token_start = true;
+            }
+            b':' => token_start = true,
+            b' ' | b'\r' | b'\n' => {}
+            _ => token_start = false,
+        }
+        i += 1;
+    }
+    None
 }
 
 /// A located block sequence: the key's (empty or `[]`) value range, the indent its `- ` elements
@@ -242,13 +460,24 @@ impl EditableUnityFile {
         let body = self.doc_body(doc)?;
         let lines = self.body_lines(&body);
         let vr = self.resolve_path(&lines, path)?;
-        if self.text[vr.clone()].starts_with('{') {
+        let current = &self.text[vr.clone()];
+        if current.starts_with('{') {
             bail!(
                 "path resolves to a reference ({{...}}); use set_reference to rewrite it, or append \
                  a subfield key (e.g. '.../guid')"
             );
         }
-        let rendered = value.render()?;
+        if current.is_empty() && self.nested_block(&lines, vr.start).is_some() {
+            bail!("path resolves to a nested block, not a scalar; extend the path to one value");
+        }
+        let in_flow = path.len() > 1
+            && self
+                .resolve_path(&lines, &path[..path.len() - 1])
+                .is_ok_and(|parent| self.text[parent].starts_with('{'));
+        let mut rendered = value.render_in(in_flow)?;
+        if !rendered.is_empty() && self.text[..vr.start].ends_with(':') {
+            rendered.insert(0, ' '); // `key:` with no trailing space
+        }
         self.replace(vr, &rendered)
             .context("scalar edit produced malformed Unity YAML")
     }
@@ -280,6 +509,60 @@ impl EditableUnityFile {
         };
         self.replace(vr, &rendered)
             .context("reference edit produced malformed Unity YAML")
+    }
+
+    /// Read the value at `path` in document `doc` — the counterpart of [`set_scalar`] for looking
+    /// before editing. Unlike the setters it also accepts paths to a whole block (a list, a list
+    /// element, a nested mapping); an empty path is the whole document body.
+    ///
+    /// [`set_scalar`]: Self::set_scalar
+    pub fn get(&self, doc: usize, path: &[Seg]) -> Result<AssetValue> {
+        let block = |kind, range: Range<usize>| AssetValue {
+            kind,
+            raw: self.text[range].trim_end_matches(['\r', '\n']).to_string(),
+        };
+        let body = self.doc_body(doc)?;
+        if path.is_empty() {
+            return Ok(block(ValueKind::Mapping, body));
+        }
+        let lines = self.body_lines(&body);
+        let vr = match self.resolve_path(&lines, path) {
+            Ok(vr) => vr,
+            Err(e) => {
+                // A list element that is a block mapping has no single value range.
+                if let Some((Seg::Index(i), list)) = path.split_last()
+                    && !list.is_empty()
+                    && let Ok(loc) = self.locate_sequence(doc, list)
+                    && let Some(elem) = loc.elems.get(*i)
+                {
+                    return Ok(block(ValueKind::Mapping, elem.clone()));
+                }
+                return Err(e);
+            }
+        };
+        let raw = &self.text[vr.clone()];
+        let kind = match raw.as_bytes().first() {
+            None => {
+                if let Some(nested) = self.nested_block(&lines, vr.start) {
+                    let is_list = self.text[nested.clone()].trim_start().starts_with('-');
+                    let kind = if is_list {
+                        ValueKind::Sequence
+                    } else {
+                        ValueKind::Mapping
+                    };
+                    return Ok(block(kind, nested));
+                }
+                ValueKind::Scalar
+            }
+            Some(b'{') if raw[1..].trim_start().starts_with("fileID:") => ValueKind::Reference,
+            Some(b'{') => ValueKind::Mapping,
+            Some(b'[') => ValueKind::Sequence,
+            Some(_) => ValueKind::Scalar,
+        };
+        Ok(AssetValue {
+            kind,
+            raw: raw.to_string(),
+        })
     }
 
     // ---- structural edits ---------------------------------------------------
@@ -376,36 +659,21 @@ impl EditableUnityFile {
                 rendered.push_str(&format!("{pad}  {line}\n"));
             }
         }
-        if loc.elems.is_empty() {
-            // `key: []` -> `key:` + block. Insert the block first (the later offset), then blank
-            // the `[]` (and the single space Unity puts before it) at the earlier, still-valid one.
-            let insert_at = loc.block_end;
-            let needs_nl = insert_at > 0 && self.text.as_bytes()[insert_at - 1] != b'\n';
-            let chunk = if needs_nl {
-                format!("\n{rendered}")
-            } else {
-                rendered
-            };
-            self.text.replace_range(insert_at..insert_at, &chunk);
-            let mut vs = loc.key_value.start;
-            let ve = loc.key_value.end;
-            if vs > 0 && self.text.as_bytes()[vs - 1] == b' ' {
-                vs -= 1;
-            }
-            self.text.replace_range(vs..ve, "");
-            self.docs = Self::compute_docs(&self.text);
-            return UnityFile::parse(&self.text)
-                .map(|_| ())
-                .context("sequence append produced malformed Unity YAML");
-        }
         let at = loc.block_end;
-        let needs_nl = at > 0 && self.text.as_bytes()[at - 1] != b'\n';
-        let chunk = if needs_nl {
-            format!("\n{rendered}")
-        } else {
-            rendered
-        };
-        self.replace(at..at, &chunk)
+        if at > 0 && self.text.as_bytes()[at - 1] != b'\n' {
+            rendered.insert(0, '\n');
+        }
+        let mut from = at;
+        if loc.elems.is_empty() {
+            // `key: []` -> `key:` + block: also drop the `[]` and the single space Unity puts
+            // before it, keeping what follows on the key line.
+            from = loc.key_value.start;
+            if self.text[..from].ends_with(' ') {
+                from -= 1;
+            }
+            rendered.insert_str(0, &self.text[loc.key_value.end..at]);
+        }
+        self.replace(from..at, &rendered)
             .context("sequence append produced malformed Unity YAML")
     }
 
@@ -419,20 +687,18 @@ impl EditableUnityFile {
                 loc.elems.len()
             );
         };
-        self.text.replace_range(range, "");
+        let mut from = range.start;
+        let mut with = String::new();
         if loc.elems.len() == 1 {
-            // Element came after the key line, so the key's value offset is unchanged.
-            let vs = loc.key_value.start;
-            let lead = if vs > 0 && self.text.as_bytes()[vs - 1] == b':' {
-                " []"
-            } else {
-                "[]"
-            };
-            self.text.replace_range(vs..vs, lead);
+            // The last element goes: the key's value becomes `[]`.
+            from = loc.key_value.start;
+            if self.text[..from].ends_with(':') {
+                with.push(' ');
+            }
+            with.push_str("[]");
+            with.push_str(&self.text[from..range.start]);
         }
-        self.docs = Self::compute_docs(&self.text);
-        UnityFile::parse(&self.text)
-            .map(|_| ())
+        self.replace(from..range.end, &with)
             .context("sequence removal produced malformed Unity YAML")
     }
 
@@ -471,13 +737,12 @@ impl EditableUnityFile {
             .context("could not locate the sequence key line")?;
         let key_line = lines[key_idx];
         let key_indent = key_line.indent;
-        let after_key = key_line.end + 1; // past the newline (or == body.end)
         if vtext == "[]" {
             return Ok(SeqLoc {
                 key_value,
                 base: key_indent,
                 elems: Vec::new(),
-                block_end: after_key.min(body.end),
+                block_end: key_line.next,
             });
         }
         // First non-blank line after the key decides the element indent (Unity: the key's own).
@@ -503,11 +768,11 @@ impl EditableUnityFile {
                     elems.push(s..line_start);
                 }
                 cur_start = Some(line_start);
-                block_end = (lj.end + 1).min(body.end);
+                block_end = lj.next;
                 continue;
             }
             if lj.indent > base {
-                block_end = (lj.end + 1).min(body.end);
+                block_end = lj.next;
                 continue;
             }
             // Same-or-shallower non-dash line: block over.
@@ -535,11 +800,23 @@ impl EditableUnityFile {
         })
     }
 
-    /// Replace `range` with `with`, then re-derive document spans and re-validate the result.
+    /// Replace `range` with `with` — its line breaks converted to the file's own — then re-derive
+    /// document spans. The result is validated first; if it does not parse, nothing changes.
     fn replace(&mut self, range: Range<usize>, with: &str) -> Result<()> {
-        self.text.replace_range(range, with);
-        self.docs = Self::compute_docs(&self.text);
-        UnityFile::parse(&self.text).map(|_| ())
+        let crlf = self
+            .text
+            .find('\n')
+            .is_some_and(|i| self.text[..i].ends_with('\r'));
+        let mut with = with.replace("\r\n", "\n");
+        if crlf {
+            with = with.replace('\n', "\r\n");
+        }
+        let mut text = self.text.clone();
+        text.replace_range(range, &with);
+        UnityFile::parse(&text)?;
+        self.docs = Self::compute_docs(&text);
+        self.text = text;
+        Ok(())
     }
 
     /// Compute the document spans (identity + header/body byte ranges) for a Unity stream.
@@ -607,29 +884,99 @@ impl EditableUnityFile {
 
     /// Build the line model for a body region.
     fn body_lines(&self, body: &Range<usize>) -> Vec<Line> {
-        let text = &self.text;
         let mut out = Vec::new();
         let mut pos = body.start;
         while pos < body.end {
-            let rel = text[pos..body.end].find('\n');
-            let raw_end = rel.map(|i| pos + i).unwrap_or(body.end);
-            let mut end = raw_end;
-            if end > pos && text.as_bytes()[end - 1] == b'\r' {
-                end -= 1;
-            }
-            let line = &text[pos..end];
+            let (end, next) = self.physical_line(pos, body.end);
+            let line = &self.text[pos..end];
             let indent = line.len() - line.trim_start_matches(' ').len();
+            let content_start = pos + indent;
+            let (end, next) = self
+                .wrapped_end(content_start, indent, end, next, body.end)
+                .unwrap_or((end, next));
             out.push(Line {
-                content_start: pos + indent,
+                content_start,
                 end,
+                next,
                 indent,
             });
-            if rel.is_none() {
-                break;
-            }
-            pos = raw_end + 1;
+            pos = next;
         }
         out
+    }
+
+    /// The end (before the line ending) of the physical line containing `pos`, and the start of the
+    /// next one, bounded by `limit`.
+    fn physical_line(&self, pos: usize, limit: usize) -> (usize, usize) {
+        let rest = &self.text[pos..limit];
+        match rest.find('\n') {
+            Some(i) => (pos + rest[..i].trim_end_matches('\r').len(), pos + i + 1),
+            None => (limit, limit),
+        }
+    }
+
+    /// If the value on the line `content_start..end` continues on later physical lines — Unity
+    /// wraps long inline maps and strings at 80 columns — the `(end, next)` of the last of them.
+    fn wrapped_end(
+        &self,
+        content_start: usize,
+        indent: usize,
+        end: usize,
+        next: usize,
+        limit: usize,
+    ) -> Option<(usize, usize)> {
+        let content = &self.text[content_start..end];
+        let dashes = dash_prefix(content);
+        let item = content_start + dashes;
+        // Where the value starts, and the column its continuation lines must be deeper than.
+        let (value, parent) = match key_colon(&content[dashes..]) {
+            Some(c) => (item + c + 1, indent + dashes),
+            None if dashes > 0 => (item, indent + dashes - 1),
+            None => (item, indent),
+        };
+        let value = end - self.text[value..end].trim_start_matches(' ').len();
+        let last = match self.text.as_bytes()[value..end].first()? {
+            b'{' | b'[' => value + scan_flow(&self.text[value..limit])?.1,
+            b'\'' | b'"' => value + quoted_len(&self.text[value..limit])? - 1,
+            b'-' if end - value == 1 => return None, // a bare `-`: a block follows, not a value
+            _ => {
+                // Plain (or `|`/`>`) text continues on every deeper line; blank ones may intervene.
+                let (mut found, mut pos) = (None, next);
+                while pos < limit {
+                    let (e, n) = self.physical_line(pos, limit);
+                    let line = &self.text[pos..e];
+                    let text = line.trim_start_matches(' ');
+                    if !text.is_empty() {
+                        if line.len() - text.len() <= parent {
+                            break;
+                        }
+                        found = Some((e, n));
+                    }
+                    pos = n;
+                }
+                return found;
+            }
+        };
+        (last >= end).then(|| self.physical_line(last, limit))
+    }
+
+    /// The lines nested under the empty-valued key whose value would start at `value`, if any.
+    fn nested_block(&self, lines: &[Line], value: usize) -> Option<Range<usize>> {
+        let i = lines
+            .iter()
+            .position(|l| l.content_start <= value && value <= l.end)?;
+        let key = lines[i];
+        let column = key.indent + dash_prefix(&self.text[key.content_start..key.end]);
+        let mut block: Option<Range<usize>> = None;
+        for l in lines[i + 1..].iter().filter(|l| l.nonblank()) {
+            let is_item = self.text[l.content_start..l.end].starts_with('-');
+            if l.indent < column || (l.indent == column && !is_item) {
+                break;
+            }
+            let start = l.content_start - l.indent;
+            block = Some(block.map_or(start, |b| b.start)..l.next);
+        }
+        block
     }
 
     /// Resolve `path` to the byte range of the target value, starting from the fields of the body's
@@ -752,7 +1099,7 @@ impl EditableUnityFile {
         if rest.is_empty() {
             // Scalar element (`- VRCEmote`): the value is the inline text. A `key: value` element
             // with no field selector is ambiguous, so require one.
-            if inline.contains(':') {
+            if key_colon(inline).is_some() {
                 bail!("sequence element is a mapping; append a field key to the path");
             }
             return Ok(self.trim_value(inline_start, l.end));
@@ -845,7 +1192,6 @@ impl EditableUnityFile {
     }
 
     /// Resolve a single subfield key inside an inline flow map (`{fileID: N, guid: G, type: T}`).
-    /// Unity references are flat (no nested braces), so a comma split is sufficient.
     fn resolve_flow(&self, value: Range<usize>, rest: &[Seg]) -> Result<Range<usize>> {
         if rest.len() != 1 {
             bail!("descent into a flow map supports exactly one subfield key");
@@ -853,26 +1199,19 @@ impl EditableUnityFile {
         let Seg::Key(k) = &rest[0] else {
             bail!("a flow-map subfield must be a key, not an index");
         };
-        let s = &self.text[value.clone()];
-        let open = s.find('{').context("value is not a flow map")?;
-        let close = s.rfind('}').context("flow map is not closed")?;
-        let inner_start = value.start + open + 1;
-        let inner = &self.text[inner_start..value.start + close];
-
-        let mut off = inner_start;
-        for part in inner.split(',') {
-            let plen = part.len();
-            if let Some(colon) = part.find(':') {
-                let key = part[..colon].trim();
-                if key == k {
-                    let mut vs = off + colon + 1;
-                    if self.text.as_bytes().get(vs) == Some(&b' ') {
-                        vs += 1;
-                    }
-                    return Ok(self.trim_value(vs, off + plen));
-                }
+        let (commas, close) =
+            scan_flow(&self.text[value.clone()]).context("flow map is not closed")?;
+        let mut start = value.start + 1;
+        for part_end in commas.into_iter().chain([close]) {
+            let part_end = value.start + part_end;
+            // A map wrapped onto a second line has its line break and indent before the key.
+            let part = self.text[start..part_end].trim_start();
+            if let Some((key, vr)) = self.parse_kv(part_end - part.len(), part_end)
+                && key == k
+            {
+                return Ok(vr);
             }
-            off += plen + 1; // +1 for the comma consumed by split
+            start = part_end + 1;
         }
         bail!("subfield '{k}' not found in flow map");
     }
@@ -881,22 +1220,25 @@ impl EditableUnityFile {
     /// that introduces a nested block). Trailing spaces are excluded from the value range.
     fn parse_kv(&self, content_start: usize, end: usize) -> Option<(&str, Range<usize>)> {
         let content = &self.text[content_start..end];
-        let colon = content.find(':')?;
-        let key = &content[..colon];
+        let colon = key_colon(content)?;
+        let mut key = &content[..colon];
+        if key.len() > 1 && quoted_len(key) == Some(key.len()) {
+            key = &key[1..key.len() - 1];
+        }
         let mut vs = content_start + colon + 1;
-        if self.text.as_bytes().get(vs) == Some(&b' ') {
+        if self.text[vs..end].starts_with(' ') {
             vs += 1;
         }
         Some((key, self.trim_value(vs, end)))
     }
 
-    /// `start..end` with trailing spaces trimmed (line ends already exclude `\n`/`\r`).
+    /// `start..end` with trailing spaces and line breaks trimmed.
     fn trim_value(&self, start: usize, end: usize) -> Range<usize> {
-        let mut e = end;
-        while e > start && self.text.as_bytes()[e - 1] == b' ' {
-            e -= 1;
-        }
-        start..e
+        start
+            ..start
+                + self.text[start..end]
+                    .trim_end_matches([' ', '\r', '\n'])
+                    .len()
     }
 }
 
@@ -1322,5 +1664,243 @@ AnimatorStateMachine:
         assert!(f.sequence_len(go, &parse_path("m_Name")).is_err());
         let tr = f.doc_by_file_id(400).unwrap();
         assert!(f.sequence_len(tr, &parse_path("m_Father")).is_err());
+    }
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+
+    const DOC: &str = "\
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_Script: {fileID: 11500000, guid: abcdef0123456789abcdef0123456789,
+    type: 3}
+  m_Name: Parameters
+  m_Note: a long description that Unity wrapped
+    onto a second line
+  m_Quoted: 'one, two
+    three: four'
+  m_Refs:
+  - {fileID: 1, guid: abcdef0123456789abcdef0123456789,
+    type: 2}
+  - {fileID: 2}
+  m_Empty:
+  m_List: []
+  m_Last: 1
+";
+
+    fn file() -> EditableUnityFile {
+        EditableUnityFile::parse(DOC).unwrap()
+    }
+
+    fn reparsed(f: &EditableUnityFile) -> crate::UnityDocument {
+        UnityFile::parse(f.text()).unwrap().documents[0].clone()
+    }
+
+    /// Every `\n` is preceded by `\r`.
+    fn all_crlf(s: &str) -> bool {
+        s.matches('\n').count() == s.matches("\r\n").count()
+    }
+
+    #[test]
+    fn strings_that_need_quoting_round_trip() {
+        for s in [
+            "Hat #1",
+            "Hat: red",
+            "@x",
+            "'q",
+            "\"dq\"",
+            "it's",
+            "trailing:",
+            " padded ",
+            "- dash",
+            "{brace}",
+            "[x]",
+            "%x",
+            "`x",
+            "!x",
+            "&x",
+            "*x",
+            "|x",
+            ">x",
+            ",x",
+            "#x",
+            "? x",
+            "tab\tx",
+            "back\\slash: x",
+            "\u{30df}\u{30af}: \u{1f600} \u{e9}",
+        ] {
+            let mut f = file();
+            f.set_scalar(0, &parse_path("m_Name"), Scalar::Str(s))
+                .unwrap_or_else(|e| panic!("{s:?}: {e:#}"));
+            assert_eq!(reparsed(&f).name(), Some(s), "{}", f.text());
+            // The rest of the document is still addressable.
+            f.set_scalar(0, &parse_path("m_Last"), Scalar::Int(2))
+                .unwrap();
+            assert!(f.text().ends_with("m_Last: 2\n"));
+        }
+    }
+
+    #[test]
+    fn strings_unity_writes_plain_stay_plain() {
+        for s in [
+            "Hat",
+            "Armature/Head/Hat",
+            "blendShape.Smile",
+            "a, b",
+            "a:b",
+            "a#b",
+            "-x",
+            "007",
+            "On",
+            "0000000000000000e000000000000000",
+            "",
+        ] {
+            assert_eq!(Scalar::Str(s).render().unwrap(), s);
+        }
+    }
+
+    #[test]
+    fn non_finite_floats_are_refused() {
+        for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut f = file();
+            assert!(
+                f.set_scalar(0, &parse_path("m_Last"), Scalar::Float(v))
+                    .is_err()
+            );
+            assert_eq!(f.text(), DOC, "a refused edit changes nothing");
+        }
+    }
+
+    #[test]
+    fn wrapped_flow_maps_are_editable() {
+        let mut f = file();
+        f.set_scalar(0, &parse_path("m_Script/type"), Scalar::Int(2))
+            .unwrap();
+        f.set_scalar(0, &parse_path("m_Script/guid"), Scalar::Str("ffff"))
+            .unwrap();
+        assert!(
+            f.text()
+                .contains("  m_Script: {fileID: 11500000, guid: ffff,\n    type: 2}\n  m_Name:")
+        );
+        f.set_reference(0, &parse_path("m_Script"), 5, None, 0)
+            .unwrap();
+        assert!(f.text().contains("  m_Script: {fileID: 5}\n  m_Name:"));
+
+        // A wrapped element of a reference list, and the elements after it.
+        let p = parse_path("m_Refs");
+        assert_eq!(f.sequence_len(0, &p).unwrap(), 2);
+        f.set_scalar(0, &parse_path("m_Refs/0/type"), Scalar::Int(3))
+            .unwrap();
+        assert!(f.text().contains(",\n    type: 3}\n  - {fileID: 2}\n"));
+        f.remove_sequence_item(0, &p, 0).unwrap();
+        assert!(f.text().contains("  m_Refs:\n  - {fileID: 2}\n"));
+    }
+
+    #[test]
+    fn wrapped_scalars_are_replaced_whole() {
+        let mut f = file();
+        f.set_scalar(0, &parse_path("m_Note"), Scalar::Str("short"))
+            .unwrap();
+        f.set_scalar(0, &parse_path("m_Quoted"), Scalar::Str("q"))
+            .unwrap();
+        assert!(
+            f.text()
+                .contains("  m_Note: short\n  m_Quoted: q\n  m_Refs:\n")
+        );
+    }
+
+    #[test]
+    fn setting_an_empty_value_without_a_trailing_space_keeps_the_separator() {
+        let mut f = file();
+        f.set_scalar(0, &parse_path("m_Empty"), Scalar::Str("x"))
+            .unwrap();
+        assert!(f.text().contains("  m_Empty: x\n"));
+    }
+
+    #[test]
+    fn structural_edits_keep_crlf() {
+        let src = DOC.replace('\n', "\r\n");
+        let mut f = EditableUnityFile::parse(&src).unwrap();
+        f.append_document(114, 7, "MonoBehaviour:\n  m_Name: New\n  m_Other: 1")
+            .unwrap();
+        assert!(all_crlf(f.text()), "append_document: {:?}", f.text());
+        f.append_sequence_item(0, &parse_path("m_List"), "a: 1\nb: 2")
+            .unwrap();
+        assert!(all_crlf(f.text()), "[] -> block: {:?}", f.text());
+        f.append_sequence_item(0, &parse_path("m_List"), "a: 3\nb: 4")
+            .unwrap();
+        f.append_sequence_item(0, &parse_path("m_Refs"), "{fileID: 3}")
+            .unwrap();
+        assert!(all_crlf(f.text()), "append item: {:?}", f.text());
+        assert!(f.text().contains(
+            "  m_List:\r\n  - a: 1\r\n    b: 2\r\n  - a: 3\r\n    b: 4\r\n  m_Last: 1\r\n"
+        ));
+        f.remove_sequence_item(0, &parse_path("m_List"), 0).unwrap();
+        f.remove_sequence_item(0, &parse_path("m_List"), 0).unwrap();
+        assert!(f.text().contains("  m_List: []\r\n  m_Last: 1\r\n"));
+        f.retag_document(1, 115, 8).unwrap();
+        f.replace_document_body(1, "MonoBehaviour:\n  m_Name: Z")
+            .unwrap();
+        assert!(all_crlf(f.text()), "body/retag: {:?}", f.text());
+        assert!(
+            f.text()
+                .ends_with("--- !u!115 &8\r\nMonoBehaviour:\r\n  m_Name: Z\r\n")
+        );
+    }
+
+    #[test]
+    fn structural_edits_do_not_bring_crlf_into_an_lf_file() {
+        let mut f = file();
+        f.append_document(114, 7, "MonoBehaviour:\r\n  m_Name: New\r\n")
+            .unwrap();
+        assert!(!f.text().contains('\r'));
+    }
+
+    #[test]
+    fn get_reads_every_kind_of_value() {
+        for src in [DOC.to_string(), DOC.replace('\n', "\r\n")] {
+            let f = EditableUnityFile::parse(&src).unwrap();
+            let get = |p: &str| f.get(0, &parse_path(p)).unwrap();
+            let text = |p: &str| get(p).scalar().unwrap();
+            assert_eq!(text("m_Name"), "Parameters");
+            assert_eq!(text("m_Script/type"), "3");
+            assert_eq!(
+                text("m_Note"),
+                "a long description that Unity wrapped onto a second line"
+            );
+            assert_eq!(text("m_Quoted"), "one, two three: four");
+            assert_eq!(text("m_Empty"), "");
+            assert_eq!(get("m_Script").kind, ValueKind::Reference);
+            assert_eq!(get("m_Script").scalar(), None);
+            assert_eq!(get("m_List").kind, ValueKind::Sequence);
+            assert_eq!(get("m_Refs/1").raw, "{fileID: 2}");
+            let refs = get("m_Refs");
+            assert_eq!(refs.kind, ValueKind::Sequence);
+            assert!(refs.raw.starts_with("  - {fileID: 1") && refs.raw.ends_with("{fileID: 2}"));
+            assert_eq!(get("").kind, ValueKind::Mapping);
+            assert!(get("").raw.starts_with("MonoBehaviour:"));
+            assert!(f.get(0, &parse_path("m_Nope")).is_err());
+            assert!(f.get(0, &parse_path("m_Refs/2")).is_err());
+        }
+    }
+
+    #[test]
+    fn get_reads_block_elements_and_nested_mappings() {
+        let src = "--- !u!114 &1\nMonoBehaviour:\n  list:\n  - name: A\n    sub:\n      x: 1\n  - name: B\n  m_Last: 1\n";
+        let f = EditableUnityFile::parse(src).unwrap();
+        let get = |p: &str| f.get(0, &parse_path(p)).unwrap();
+        assert_eq!(get("list/0").kind, ValueKind::Mapping);
+        assert_eq!(get("list/0").raw, "  - name: A\n    sub:\n      x: 1");
+        assert_eq!(get("list/0/sub").raw, "      x: 1");
+        assert_eq!(get("list/0/sub").kind, ValueKind::Mapping);
+        let mut f = f.clone();
+        let e = f
+            .set_scalar(0, &parse_path("list/0/sub"), Scalar::Int(1))
+            .unwrap_err();
+        assert!(e.to_string().contains("nested block"), "{e}");
     }
 }

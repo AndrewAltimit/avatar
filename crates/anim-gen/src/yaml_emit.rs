@@ -13,12 +13,16 @@
 //!   round-trip an `f32`.
 //! - Object references are the inline `{fileID: N}` (local) or `{fileID: N, guid: G, type: T}`
 //!   (external asset) maps; a null reference is `{fileID: 0}`.
+//! - Free text (names, paths, parameters) is plain unless YAML would misread it, then quoted:
+//!   [`Emitter::kv_str`] / [`Emitter::item_str`], over the shared [`quote_scalar`].
 //!
 //! These helpers are deliberately small and string-based: the documents we generate are fixed in
 //! shape, so a typed-then-rendered approach is clearer (and easier to diff against real Unity
 //! output) than a generic YAML emitter.
 
 use std::fmt::Write as _;
+
+pub use avatar_unity_yaml::quote_scalar;
 
 /// Render an `f32` the way Unity does: an integral value as a bare integer (`0`, `1`, `-2`), and a
 /// fractional value with the shortest representation that round-trips. Unity uses up to ~9
@@ -112,11 +116,23 @@ impl Emitter {
         self.buf.push('\n');
     }
 
-    /// Emit a `key: value` line at the current indent.
+    /// Emit a `key: value` line at the current indent. `value` is a finished YAML token; text that
+    /// comes from a caller goes through [`kv_str`](Self::kv_str).
     pub fn kv(&mut self, key: &str, value: &str) {
         self.pad();
         let _ = write!(self.buf, "{key}: {value}");
         self.buf.push('\n');
+    }
+
+    /// Emit a mapping key whose value is a string, quoted if it needs to be.
+    pub fn kv_str(&mut self, key: &str, value: &str) {
+        self.kv(key, &quote_scalar(value));
+    }
+
+    /// Emit a `- key: value` line opening a sequence element, with a string value quoted if it
+    /// needs to be.
+    pub fn item_str(&mut self, key: &str, value: &str) {
+        self.line(&format!("- {key}: {}", quote_scalar(value)));
     }
 
     /// Emit a `key:` line with no value (introducing a nested block or sequence).

@@ -24,7 +24,7 @@ pub use yaml_rust2::Yaml;
 use yaml_rust2::YamlLoader;
 
 pub mod edit;
-pub use edit::{EditableUnityFile, Scalar, Seg, parse_path};
+pub use edit::{AssetValue, EditableUnityFile, Scalar, Seg, ValueKind, parse_path, quote_scalar};
 
 pub mod source;
 pub use source::{DiskSource, MemorySource, ProjectSource, par_map};

@@ -1,4 +1,4 @@
-# Surgical Unity-YAML editing — `EditableUnityFile` / `avatar asset set`
+# Surgical Unity-YAML editing — `EditableUnityFile` / `avatar asset list|get|set`
 
 The *modify* counterpart to the read-only `lint`/`stats`/`describe` surface. It edits a value inside
 an **existing** Unity YAML asset (`.asset`, `.controller`, `.prefab`, `.anim`, `.unity`) — and makes
@@ -7,7 +7,8 @@ documents, add/remove block-sequence items) — while preserving everything it d
 byte-for-byte.
 
 Library: [`avatar_unity_yaml::edit`](../../crates/unity-yaml/src/edit.rs)
-(`EditableUnityFile`, `Scalar`, `Seg`, `parse_path`). CLI: `avatar asset set`.
+(`EditableUnityFile`, `Scalar`, `Seg`, `parse_path`, `quote_scalar`). CLI: `avatar asset list` and
+`avatar asset get` to look, `avatar asset set` to edit.
 
 ## Why span-splicing, not parse-and-re-emit
 
@@ -28,7 +29,8 @@ source spans, so you can't recover where a node lived in the original text.
 
 Everything else — every `&fileID`, every `{fileID, guid}` reference, indentation, key order, the
 `%YAML`/`%TAG` preamble, trailing whitespace, even CRLF line endings — survives untouched because it
-is never rewritten. The round-trip tests assert exactly this against the real fixture corpus
+is never rewritten. Inserted text takes the file's own line ending, and an edit that fails validation
+leaves the in-memory file as it was. The round-trip tests assert exactly this against the real fixture corpus
 (`crates/unity-yaml/tests/round_trip.rs`): a no-op load→emit is the identity, and a single-value edit
 changes exactly one line and leaves the anchor set unchanged.
 
@@ -46,7 +48,9 @@ Examples: `m_Name` · `parameters/2/saved` · `m_Script/guid` · `m_ChildStates/
 
 Unity writes a key's sequence value at the key's *own* indent (the `-` is not indented an extra
 level), and a sequence element's first field inline on the `- ` line (`- m_Name: GestureLeft`); the
-scanner handles both, plus flow-map (`- {fileID: N}`) sequence elements.
+scanner handles both, plus flow-map (`- {fileID: N}`) sequence elements. Values Unity wraps at 80
+columns — `{fileID: …, guid: …,` with `type: 3}` on the next line, or a long string — are read and
+replaced as one value.
 
 ## Library API
 
@@ -70,6 +74,30 @@ descends into flow maps. `set_reference` replaces the whole `{…}` (and can add
 reference lacked). Errors are structured `anyhow` messages ("mapping key 'x' not found", "sequence
 index N out of range", "path resolves to a reference; use set_reference") — never panics.
 
+**Quoting.** `Scalar::Str` is written the way Unity's serializer writes it (`quote_scalar`, shared
+with the [generators](anim-gen.md)): plain unless YAML would read it back differently, then
+single-quoted (`'Hat: red'`, `'Hat #1'`, `'@x'`), or double-quoted with `\u` escapes when it has control
+or non-ASCII characters. Like Unity, text that only looks like a number stays plain (`007`, an
+all-digit GUID). Non-finite floats are refused.
+
+`get(doc, path)` reads a value back as an `AssetValue`: its kind, its raw text, and for a scalar the
+unquoted string. It also accepts paths to a whole list, list element, or nested block.
+
+## CLI — `avatar asset list` / `get`
+
+Read-only; the same `--doc` and `--path` as `set`, so a path that prints here can be edited there.
+
+```sh
+avatar asset list Hands.controller                 # fileID, class id, type, name per document
+avatar asset get Hands.controller --doc 110200002 --path m_Motion     # {fileID: …}
+avatar asset get Parameters.asset --path parameters/2                 # a whole list element
+avatar asset get Parameters.asset                  # no --path: the document body
+```
+
+`get` prints a scalar unquoted and anything else as its exact file text. With `--json`, `list` reports
+`documents[]` (`file_id`, `class_id`, `type`, `name`, `stripped`), and `get` reports `value_kind`
+(`scalar`/`reference`/`mapping`/`sequence`), `value` (scalars only) and `raw`.
+
 ## CLI — `avatar asset set`
 
 ```sh
@@ -90,9 +118,12 @@ avatar asset set Hands.controller --doc 110200002 --path m_Motion \
 avatar asset set Parameters.asset --path m_Name --value Hands --json
 ```
 
-`--value` type is inferred (int → float → bool → string); force it with `--type int|float|bool|string`.
-Writes go through the shared `WriteGuard`: stdout by default, `-o <file>` to write (no clobber
-without `--force`), `--dry-run` to report without touching the filesystem. Mutation stays on the CLI
+`--value` is written exactly as typed, quoted only where YAML needs it — `On`, `007` and all-digit GUIDs
+are not reinterpreted. To convert to Unity's stored form pass `--type int|float|bool|string`; in
+particular a boolean field needs `1`/`0` or `--type bool` (`--value true` alone writes the word). A
+`guid` is always written as typed. Writes go through the shared `WriteGuard`: stdout by default,
+`-o <file>` to write (no clobber without `--force`; the file is replaced atomically), `--dry-run` to
+report without touching the filesystem. Mutation stays on the CLI
 behind the guard — it is deliberately *not* exposed over the read-only MCP server.
 
 ## Scope

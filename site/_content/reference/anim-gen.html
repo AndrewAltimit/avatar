@@ -31,6 +31,8 @@
     <code>&lt;N&gt;_FX.controller</code> (<code>Off</code> &#8646; <code>On</code>, instant transitions on a
     <code>Bool</code>), the params + menu assets, and <code>.meta</code> sidecars with
     <strong>deterministic GUIDs</strong> so the controller's clip references resolve on first import.
+    <code>--name</code> must be a valid file name on Windows; <code>--param</code> and
+    <code>--menu-label</code> take any text.
     Targets are GameObject-active paths and/or blendshape weights; the bundle's wiring note walks through
     descriptor hookup. The overwrite check runs across the whole bundle first, so a partial bundle is never
     left behind.
@@ -47,6 +49,8 @@
     <code>On</code> state entered/left with hysteresis), the float into the
     <code>VRCExpressionParameters</code> asset, and a RadialPuppet control into the menu &mdash; dial depth =
     expression depth. <code>avatar lint</code> cross-checks the three assets after the splice.
+    All edits are checked before any file is written: a missing file, an already-declared parameter, or a
+    full 8-control menu is refused with nothing changed.
   </p>
 </section>
 

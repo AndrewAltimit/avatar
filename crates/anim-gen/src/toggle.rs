@@ -117,6 +117,38 @@ pub struct ToggleBundle {
     pub wiring_note: String,
 }
 
+/// Check that a bundle name can be the start of every file name in the bundle, on any OS Unity runs
+/// on: no `<>:"/\|?*` or control characters (on NTFS `Hat: red` silently writes an alternate data
+/// stream), no trailing dot or space, not a reserved Windows device name.
+pub fn validate_bundle_name(name: &str) -> anyhow::Result<()> {
+    if name.is_empty() {
+        anyhow::bail!("the name is empty; it is used as a file name");
+    }
+    if let Some(c) = name
+        .chars()
+        .find(|c| c.is_control() || r#"<>:"/\|?*"#.contains(*c))
+    {
+        anyhow::bail!("{name:?} cannot be used as a file name: it contains {c:?}");
+    }
+    if name.ends_with(['.', ' ']) {
+        anyhow::bail!("{name:?} cannot be used as a file name: it ends with a dot or a space");
+    }
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let upper = stem.to_uppercase();
+    let numbered = ["COM", "LPT"].iter().any(|dev| {
+        upper.strip_prefix(dev).is_some_and(|n| {
+            let mut n = n.chars();
+            n.next()
+                .is_some_and(|d| d.is_ascii_digit() || "\u{b9}\u{b2}\u{b3}".contains(d))
+                && n.next().is_none()
+        })
+    });
+    if numbered || ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&upper.as_str()) {
+        anyhow::bail!("{name:?} cannot be used as a file name: {stem} is a Windows device name");
+    }
+    Ok(())
+}
+
 /// Assemble the five-asset toggle bundle (plus `.meta` sidecars) for `spec`.
 pub fn generate_toggle(spec: &ToggleSpec) -> ToggleBundle {
     let on_name = format!("{}_On", spec.name);
@@ -300,7 +332,7 @@ pub fn toggle_state_fragment(
         e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
         e.kv("m_PrefabInstance", "{fileID: 0}");
         e.kv("m_PrefabAsset", "{fileID: 0}");
-        e.kv("m_Name", name);
+        e.kv_str("m_Name", name);
         e.key("m_ChildStates");
         e.indented(|e| {
             e.line("- serializedVersion: 1");
@@ -351,7 +383,7 @@ fn emit_toggle_state(
         e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
         e.kv("m_PrefabInstance", "{fileID: 0}");
         e.kv("m_PrefabAsset", "{fileID: 0}");
-        e.kv("m_Name", name);
+        e.kv_str("m_Name", name);
         e.kv("m_Speed", "1");
         e.kv("m_CycleOffset", "0");
         e.key("m_Transitions");
@@ -397,7 +429,7 @@ fn emit_toggle_transition(
         e.indented(|e| {
             e.line(&format!("- m_ConditionMode: {condition_mode}"));
             e.indented(|e| {
-                e.kv("m_ConditionEvent", parameter);
+                e.kv_str("m_ConditionEvent", parameter);
                 // Unity's field name really is misspelled ("Treshold").
                 e.kv_i64("m_EventTreshold", 0);
             });

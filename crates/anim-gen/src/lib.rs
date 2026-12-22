@@ -46,7 +46,9 @@ pub use expressions::{
     ScriptRef, VRC_EXPRESSION_PARAMETERS_SCRIPT, VRC_EXPRESSIONS_MENU_SCRIPT, VRCSDK3A_DLL_GUID,
 };
 pub use gesture::{GESTURE_NAMES, GestureHand, GestureLayer, fx_gestures};
-pub use toggle::{GeneratedFile, ToggleBundle, ToggleSpec, ToggleTarget, generate_toggle};
+pub use toggle::{
+    GeneratedFile, ToggleBundle, ToggleSpec, ToggleTarget, generate_toggle, validate_bundle_name,
+};
 pub use yaml_emit::{Emitter, ObjectRef};
 
 /// A deterministic allocator of Unity local `fileID`s for one generated file.
@@ -244,5 +246,96 @@ mod tests {
         let note = tree.wiring_note(110600000);
         assert!(note.contains("fileID: 110600000"));
         assert!(note.contains("GestureLeftWeight"));
+    }
+}
+
+#[cfg(test)]
+mod quoting_tests {
+    use super::*;
+    use avatar_unity_yaml::{UnityFile, Yaml};
+
+    /// Every string value stored under `key` anywhere in `y`.
+    fn collect<'a>(y: &'a Yaml, key: &str, out: &mut Vec<&'a str>) {
+        match y {
+            Yaml::Hash(h) => {
+                for (k, v) in h {
+                    if k.as_str() == Some(key)
+                        && let Some(s) = v.as_str()
+                    {
+                        out.push(s);
+                    }
+                    collect(v, key, out);
+                }
+            }
+            Yaml::Array(a) => a.iter().for_each(|v| collect(v, key, out)),
+            _ => {}
+        }
+    }
+
+    fn values(yaml: &str, key: &str) -> Vec<String> {
+        let file = UnityFile::parse(yaml).unwrap_or_else(|e| panic!("{e:#}\n{yaml}"));
+        let mut out = Vec::new();
+        for d in &file.documents {
+            collect(&d.body, key, &mut out);
+        }
+        out.into_iter().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn awkward_names_survive_every_generator() {
+        for n in ["Hat #1", "Hat: red", "@x", "'q"] {
+            let has = |yaml: &str, key: &str, want: &str| {
+                let got = values(yaml, key);
+                assert!(got.iter().any(|g| g == want), "{key}={want:?} in {got:?}");
+            };
+
+            let b = generate_toggle(&ToggleSpec {
+                name: n.into(),
+                parameter: n.into(),
+                targets: vec![
+                    ToggleTarget::GameObject { path: n.into() },
+                    ToggleTarget::Blendshape {
+                        path: "Body".into(),
+                        shape: n.into(),
+                        on_value: 100.0,
+                    },
+                ],
+                saved: true,
+                default_on: false,
+                menu_label: n.into(),
+            });
+            let content = |suffix: &str| {
+                let f = b.files.iter().find(|f| f.file_name.ends_with(suffix));
+                f.unwrap().content.as_str()
+            };
+            has(content("_On.anim"), "m_Name", &format!("{n}_On"));
+            has(content("_On.anim"), "path", n);
+            has(content("_On.anim"), "attribute", &format!("blendShape.{n}"));
+            has(content("_FX.controller"), "m_Name", n);
+            has(content("_FX.controller"), "m_ConditionEvent", n);
+            has(content("_Params.asset"), "name", n);
+            assert_eq!(values(content("_Menu.asset"), "name"), vec![n, n]);
+
+            let radial = ExpressionsMenu::new(n).control(MenuControlSpec::radial(n, n));
+            let radial = radial.to_unity_yaml(1);
+            assert_eq!(
+                values(&radial, "name").iter().filter(|v| *v == n).count(),
+                2
+            );
+
+            let tree = BlendTree::analog_gesture(n, n).clip("aaaa", 0.0);
+            let fx = fx_blend_tree(n, n, &tree, &mut IdGen::new(n));
+            has(&fx, "m_BlendParameter", n);
+            let names = values(&fx, "m_Name");
+            // Controller, parameter, layer, state machine, state, tree.
+            assert_eq!(names.iter().filter(|v| *v == n).count(), 6, "{names:?}");
+
+            let (frag, _) = tree.to_gated_layer_fragment(n, 0.01, 0.005, &mut IdGen::new(n));
+            has(
+                &format!("{}{frag}", yaml_emit::UNITY_PREAMBLE),
+                "m_ConditionEvent",
+                n,
+            );
+        }
     }
 }
