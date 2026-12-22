@@ -16,6 +16,7 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 mod mesh;
+mod morph;
 
 use std::fs::File;
 use std::io::{BufReader, Cursor};
@@ -27,6 +28,8 @@ use fbxcel::low::v7400::AttributeValue;
 use fbxcel::tree::any::AnyTree;
 use fbxcel::tree::v7400::{NodeHandle, NodeId, Tree};
 use fbxcel::writer::v7400::binary::{FbxFooter, Writer};
+
+pub use morph::MorphTarget;
 
 /// A connection between two FBX objects. FBX connections point child -> parent.
 #[derive(Debug, Clone)]
@@ -174,6 +177,7 @@ impl FbxScene {
                     .filter(|o| o.is_model())
                     .map(|o| o.name.clone());
                 BlendshapeChannel {
+                    id: ch.id,
                     name: ch.name.clone(),
                     geometry_id,
                     mesh_model_name,
@@ -186,6 +190,8 @@ impl FbxScene {
 /// One blendshape channel found in a scene — see [`FbxScene::blendshape_channels`].
 #[derive(Debug, Clone)]
 pub struct BlendshapeChannel {
+    /// The channel's FBX object id.
+    pub id: i64,
     /// The channel name — the blendshape name Unity imports.
     pub name: String,
     /// The mesh `Geometry` the channel deforms, when the deformer chain resolves.
@@ -307,6 +313,18 @@ impl FbxDocument {
     /// from the retained tree (they are not on the flattened [`FbxScene`]).
     pub fn meshes(&self) -> Result<Vec<avatar_mesh::RawMesh>> {
         mesh::extract_meshes(&self.tree, &self.scene())
+    }
+
+    /// Every blendshape channel's sparse control-point deltas, in
+    /// [`FbxScene::blendshape_channels`] order.
+    ///
+    /// Only the **full-weight** shape of a channel is read: for a progressive channel (several
+    /// in-between shapes, `FullWeights` ascending) that is the one with the greatest full weight,
+    /// so scaling its deltas linearly is exact at 0% and 100% and an approximation between.
+    /// Malformed entries (negative/out-of-range index, non-finite offset, missing coordinates)
+    /// are skipped; a shape without an `Indexes` array yields no deltas.
+    pub fn morph_targets(&self) -> Vec<MorphTarget> {
+        morph::extract_morph_targets(&self.tree, &self.scene())
     }
 
     /// `NodeId` of the object node (e.g. a `Model`) whose object id is `id`.

@@ -7,6 +7,7 @@
 //! them) are deterministic.
 
 use std::io::Cursor;
+use std::ops::Range;
 
 use fbxcel::low::FbxVersion;
 use fbxcel::tree::v7400::Tree;
@@ -113,7 +114,7 @@ pub fn humanoid_skeleton() -> Vec<u8> {
 type BoneDef = (i64, &'static str, Option<i64>, [f64; 3]);
 
 /// The T-posed ~1.6 m figure's bones (Y-up, centimetres, left = +X). Same ids and Mixamo names as
-/// [`humanoid_skeleton`] so both fixtures map to the same humanoid slots.
+/// [`humanoid_skeleton`], plus eye and jaw bones for the face.
 const SKINNED_BONES: &[BoneDef] = &[
     (100, "mixamorig:Hips", None, [0.0, 95.0, 0.0]),
     (101, "mixamorig:Spine", Some(100), [0.0, 105.0, 0.0]),
@@ -121,6 +122,9 @@ const SKINNED_BONES: &[BoneDef] = &[
     (103, "mixamorig:Neck", Some(102), [0.0, 142.0, 0.0]),
     (104, "mixamorig:Head", Some(103), [0.0, 150.0, 0.0]),
     (105, "mixamorig:HeadTop_End", Some(104), [0.0, 170.0, 0.0]),
+    (106, "mixamorig:LeftEye", Some(104), [4.0, 160.0, 9.8]),
+    (107, "mixamorig:RightEye", Some(104), [-4.0, 160.0, 9.8]),
+    (108, "mixamorig:Jaw", Some(104), MOUTH),
     (110, "mixamorig:LeftShoulder", Some(102), [5.0, 138.0, 0.0]),
     (111, "mixamorig:LeftArm", Some(110), [18.0, 138.0, 0.0]),
     (112, "mixamorig:LeftForeArm", Some(111), [44.0, 138.0, 0.0]),
@@ -161,6 +165,11 @@ const SKINNED_BONES: &[BoneDef] = &[
     (143, "mixamorig:RightToeBase", Some(142), [-9.0, 2.0, 12.0]),
 ];
 
+/// Centre of the skinned figure's mouth (its face looks along +Z).
+const MOUTH: [f64; 3] = [0.0, 153.2, 9.6];
+/// Centre of the head sphere.
+const HEAD: [f64; 3] = [0.0, 158.0, 0.0];
+
 fn bone_pos(id: i64) -> [f64; 3] {
     SKINNED_BONES
         .iter()
@@ -168,6 +177,9 @@ fn bone_pos(id: i64) -> [f64; 3] {
         .map(|b| b.3)
         .expect("known bone id")
 }
+
+/// Sparse morph deltas: `(control point, offset)`.
+type MorphDeltas = Vec<(i32, [f64; 3])>;
 
 /// Mesh under construction: control points with per-point normal/uv/skin, and polygons.
 #[derive(Default)]
@@ -301,16 +313,17 @@ impl MeshBuild {
         }
     }
 
-    /// A UV sphere fully weighted to one bone, on material slot `material`.
-    fn sphere(
+    /// An axis-aligned UV ellipsoid fully weighted to one bone, on material slot `material`.
+    /// Returns its control-point range.
+    fn ellipsoid(
         &mut self,
         bone: i64,
         center: [f64; 3],
-        radius: f64,
-        lat: usize,
-        lon: usize,
+        radii: [f64; 3],
+        [lat, lon]: [usize; 2],
         material: i32,
-    ) {
+    ) -> Range<usize> {
+        let start = self.positions.len();
         let mut rows: Vec<Vec<u32>> = Vec::new();
         for i in 0..=lat {
             let theta = i as f64 / lat as f64 * std::f64::consts::PI;
@@ -321,13 +334,13 @@ impl MeshBuild {
                     let (sp, cp) = phi.sin_cos();
                     let n = [st * cp, ct, st * sp];
                     let p = [
-                        center[0] + n[0] * radius,
-                        center[1] + n[1] * radius,
-                        center[2] + n[2] * radius,
+                        center[0] + n[0] * radii[0],
+                        center[1] + n[1] * radii[1],
+                        center[2] + n[2] * radii[2],
                     ];
                     self.push(
                         p,
-                        n,
+                        [n[0] / radii[0], n[1] / radii[1], n[2] / radii[2]],
                         [j as f64 / lon as f64, i as f64 / lat as f64],
                         vec![(bone, 1.0)],
                     )
@@ -343,16 +356,33 @@ impl MeshBuild {
                 self.tri(a[j], a[j2], b[j2], material);
             }
         }
+        start..self.positions.len()
+    }
+
+    /// Sparse morph deltas: `offset` applied to each control point of `points`, given its
+    /// position relative to `center`; points it leaves in place are omitted.
+    fn morph(
+        &self,
+        points: &Range<usize>,
+        center: [f64; 3],
+        offset: impl Fn([f64; 3]) -> [f64; 3],
+    ) -> MorphDeltas {
+        points
+            .clone()
+            .map(|i| (i as i32, offset(sub(self.positions[i], center))))
+            .filter(|(_, d)| *d != [0.0; 3])
+            .collect()
     }
 }
 
 /// Bytes of a **skinned, T-posed, ~1.6 m humanoid** with real geometry — the "try a sample" demo
 /// avatar: the same bone ids/names as [`humanoid_skeleton`] laid out with `Lcl Translation`s (cm,
-/// `UnitScaleFactor` 100, Y-up), one skinned mesh of low-poly tubes per limb + a head sphere
-/// (a few thousand triangles, per-control-point normals + UVs), one skin `Cluster` per bone that
+/// `UnitScaleFactor` 100, Y-up), one skinned mesh of low-poly tubes per limb + a head sphere with
+/// eyes and a mouth (a few thousand triangles, per-control-point normals + UVs), one skin `Cluster` per bone that
 /// drives geometry (indexes/weights/`TransformLink`), two material slots (`Body` with a diffuse
 /// colour, `Head` for the sphere, via a per-polygon `LayerElementMaterial`), and a `BlendShape`
-/// deformer with channels `vrc.v_aa`, `vrc.v_oh`, `Blink`, `Smile`. Deterministic, like every
+/// deformer with channels `vrc.v_aa`, `vrc.v_oh`, `Blink`, `Smile`, each with one sparse `Shape`
+/// that visibly moves the face. Deterministic, like every
 /// fixture here; `humanoid_skeleton` is untouched so its golden snapshots stand.
 pub fn humanoid_skinned() -> Vec<u8> {
     // --- geometry ---
@@ -360,7 +390,9 @@ pub fn humanoid_skinned() -> Vec<u8> {
     let segs = 16;
     mesh.chain_tube(&[100, 101, 102, 103], 14.0, 4, segs); // torso
     mesh.chain_tube(&[103, 104], 5.0, 2, segs); // neck
-    mesh.sphere(104, [0.0, 158.0, 0.0], 11.0, 12, 16, 1); // head (slot 1)
+    let head = mesh.ellipsoid(104, HEAD, [11.0; 3], [12, 16], 1); // slot 1
+    let eyes = [106, 107].map(|id| mesh.ellipsoid(id, bone_pos(id), [1.6, 2.2, 1.2], [8, 10], 0));
+    let mouth = mesh.ellipsoid(108, MOUTH, [3.2, 0.7, 1.2], [8, 12], 0);
     for arm in [[110, 111, 112, 113, 114], [120, 121, 122, 123, 124]] {
         mesh.chain_tube(&arm, 5.0, 3, segs);
     }
@@ -370,6 +402,29 @@ pub fn humanoid_skinned() -> Vec<u8> {
     for foot in [[132, 133], [142, 143]] {
         mesh.chain_tube(&foot, 4.0, 2, segs);
     }
+
+    // --- morphs: offsets from each control point's position relative to the feature's centre ---
+    let mut aa = mesh.morph(&mouth, MOUTH, |p| [-0.2 * p[0], 2.7 * p[1] - 1.0, 0.0]);
+    // The jaw drops with the open mouth: the lower head stretches downwards.
+    aa.extend(mesh.morph(&head, HEAD, |p| {
+        [0.0, -1.5 * ((-p[1] - 4.0) / 7.0).clamp(0.0, 1.0), 0.0]
+    }));
+    let oh = mesh.morph(&mouth, MOUTH, |p| [-0.5 * p[0], 2.0 * p[1], 0.8]);
+    let blink = [106, 107]
+        .iter()
+        .zip(&eyes)
+        .flat_map(|(&id, eye)| mesh.morph(eye, bone_pos(id), |p| [0.0, -0.88 * p[1], 0.0]))
+        .collect();
+    let smile = mesh.morph(&mouth, MOUTH, |p| {
+        let corner = (p[0] / 3.2).powi(2);
+        [0.15 * p[0], 1.6 * corner - 0.3, 0.5 * corner]
+    });
+    let channels: [(&str, MorphDeltas); 4] = [
+        ("vrc.v_aa", aa),
+        ("vrc.v_oh", oh),
+        ("Blink", blink),
+        ("Smile", smile),
+    ];
 
     let vertices: Vec<f64> = mesh.positions.iter().flatten().copied().collect();
     let pvi: Vec<i32> = mesh
@@ -582,9 +637,8 @@ pub fn humanoid_skinned() -> Vec<u8> {
             s("BlendShape"),
         ],
     );
-    let channels = ["vrc.v_aa", "vrc.v_oh", "Blink", "Smile"];
-    for (i, ch) in channels.iter().enumerate() {
-        node(
+    for (i, (ch, moved)) in channels.iter().enumerate() {
+        let c = node(
             &mut tree,
             objects,
             "Deformer",
@@ -594,6 +648,21 @@ pub fn humanoid_skinned() -> Vec<u8> {
                 s("BlendShapeChannel"),
             ],
         );
+        node(&mut tree, c, "FullWeights", vec![vec![100.0f64].into()]);
+        let shape = node(
+            &mut tree,
+            objects,
+            "Geometry",
+            vec![
+                (200 + i as i64).into(),
+                obj_name(ch, "Geometry"),
+                s("Shape"),
+            ],
+        );
+        let indexes: Vec<i32> = moved.iter().map(|m| m.0).collect();
+        let offsets: Vec<f64> = moved.iter().flat_map(|m| m.1).collect();
+        node(&mut tree, shape, "Indexes", vec![indexes.into()]);
+        node(&mut tree, shape, "Vertices", vec![offsets.into()]);
     }
 
     // --- connections (hierarchy before cluster links: `parent_of` takes a child's first OO) ---
@@ -618,6 +687,7 @@ pub fn humanoid_skinned() -> Vec<u8> {
     oo(&mut tree, 90, 20);
     for i in 0..channels.len() as i64 {
         oo(&mut tree, 91 + i, 90);
+        oo(&mut tree, 200 + i, 91 + i);
     }
     to_bytes(&tree)
 }

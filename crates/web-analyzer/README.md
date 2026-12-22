@@ -35,7 +35,7 @@ wasm-bindgen exports (the [site contract](../../site/README.md)):
 - `sample_fbx() -> Uint8Array` — `avatar_testkit::fbx::humanoid_skinned()`: a T-posed ~1.6 m
   synthetic humanoid (cm, Y-up) with a skinned low-poly mesh (~5k triangles, normals + UVs), a
   cluster per bone, `Body`/`Head` material slots, and `vrc.v_aa`/`vrc.v_oh`/`Blink`/`Smile`
-  blendshape channels — the page's "try a sample" avatar (`avatar-testkit` is a normal dependency
+  blendshape channels that move its eyes and mouth — the page's "try a sample" avatar (`avatar-testkit` is a normal dependency
   here, feature `fbx` only).
 - `class ProjectChecker` — the [Project checker](../../site/_content/project.html) page: `add_file(path,
   bytes)` / `add_package(bytes)` / `add_sample()`, then `analyze(label)` returns `avatar lint` +
@@ -43,10 +43,13 @@ wasm-bindgen exports (the [site contract](../../site/README.md)):
 - `class SceneView` — `static load(bytes)`, `manifest()` (JSON: applied `upright` quaternion,
   `bounds`, `meshes` with material-slot → material index lists, `materials` with sniffed texture
   `mime`, `bones` with world positions / parent index / humanoid slot / influenced-vertex counts,
-  `blendshapes` with mesh index + group), and per-mesh typed-array getters `positions`,
+  `blendshapes` with mesh index + group + moved `control_points`), and per-mesh typed-array getters `positions`,
   `normals`, `uvs`, `indices`, `triangle_materials`, `skin_indices` / `skin_weights` (4 per
   vertex, top-4, normalized, indexing `manifest.bones`), plus `texture(material)` for embedded
-  image bytes. A file with no geometry (e.g. the testkit `humanoid_skeleton`) loads fine with an
+  image bytes. `blendshape_deltas(channel)` (index into `manifest.blendshapes`) returns a
+  `ShapeDeltas` — moved `vertices()` and their xyz `offsets()` at 100%, rotated like the positions —
+  expanded from the file's sparse deltas only when asked; call `free()` on it. `normal_groups(mesh)`
+  says which vertices share a normal, so the page can re-derive normals after morphing. A file with no geometry (e.g. the testkit `humanoid_skeleton`) loads fine with an
   empty mesh list and bounds taken from the bones.
 
 ## Build

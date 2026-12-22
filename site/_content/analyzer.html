@@ -87,7 +87,10 @@
       the browser, with its dimensions and the path the FBX references).</li>
     <li><strong>Blendshapes</strong> &mdash; every blendshape channel grouped by mesh, with the
       fifteen VRChat visemes as a checklist (the same cross-check <code>avatar lint</code> runs
-      against a descriptor's viseme setup), blink shapes, expression shapes, and a search filter.</li>
+      against a descriptor's viseme setup), blink shapes, expression shapes, and a search filter. Each channel has a slider that applies
+      its shape in the 3D view; several combine, and <em>Play visemes</em> cycles through the ones
+      the file has (one per press if your system asks for reduced motion). A channel with
+      in-between shapes is previewed with its full-weight shape only.</li>
     <li><strong>Raw JSON</strong> &mdash; the full report, the same shape as
       <code>avatar describe --json</code>, downloadable as a file.</li>
   </ul>
