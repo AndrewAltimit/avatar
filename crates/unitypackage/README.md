@@ -18,8 +18,8 @@ distribution format into something the rest of the toolchain can use:
 - **Cross-check** two packages for co-import conflicts: the file-level "can I drop this avatar into
   this world's project to preview it?" question.
 
-It deliberately stays out of the lint/cli type graph's heavier deps: just `flate2` (already in the
-graph via fbxcel) + `tar`.
+Dependencies stay light: `flate2` (already in the graph via fbxcel), `tar`, and
+[`avatar-unity-yaml`](../unity-yaml/README.md) for the in-memory source type.
 
 ## Key API
 
@@ -30,8 +30,12 @@ graph via fbxcel) + `tar`.
   vs SDK3 is read from the plugin DLLs (`VRCSDK2.dll` vs `VRCSDK3*.dll`) and VPM package paths, not
   the date-based `VRCSDK/version.txt`.
 - `UnityPackage::extract(dest)` → `ExtractReport` — reconstruct the project tree. Refuses paths that
-  are not cleanly project-relative (absolute POSIX, Windows drive `C:/…`, UNC, or `..`); old SDK
-  exports leak absolute paths to bundled editor DLLs that are not project assets.
+  are not cleanly project-relative (absolute POSIX, UNC, `..`, or a `:` in any segment — a Windows
+  drive or an NTFS stream); old SDK exports leak absolute paths to bundled editor DLLs that are not
+  project assets. Entries that land on the same file (`collisions`) or that the filesystem refuses
+  (`failed`) are reported, and the rest is still extracted.
+- `UnityPackage::into_source()` → `(MemorySource, skipped)` — the package as an in-memory project, so
+  `avatar lint|stats|describe pkg.unitypackage` work without extracting. Same path safety rule.
 - `UnityPackage::overlap(&other)` → `OverlapReport` — GUID collisions (flagged `identical` when the
   bytes match, a harmless duplicate; otherwise one asset is silently overwritten on import) and
   path collisions (same path under different GUIDs).

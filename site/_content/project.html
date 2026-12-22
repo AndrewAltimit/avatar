@@ -1,0 +1,64 @@
+<!--HEAD: <link rel="stylesheet" href="css/analyzer.css"><link rel="stylesheet" href="css/project.css"><script type="module" src="js/project.js"></script> -->
+<header class="page-header">
+  <div class="breadcrumb"><a href="index.html">home</a> &middot; project checker</div>
+  <h1>Project checker</h1>
+  <p class="lede">
+    Drop a <code>.unitypackage</code> or a Unity project folder and get the SDK3 lint report and the
+    VRChat performance rank of every avatar in it, before you open Unity.
+  </p>
+</header>
+
+<div class="hint">
+  <strong>Your project never leaves this page.</strong> Files are read and checked locally by the same
+  Rust rules as <code>avatar lint</code> and <code>avatar stats</code>, compiled to WebAssembly.
+</div>
+
+<section class="doc-section" id="check">
+  <h2>Check a project</h2>
+  <div class="an-drop" id="pc-drop" tabindex="0" role="button" aria-label="Choose or drop a unitypackage or Unity project folder">
+    <div class="an-drop-icon">&#8681;</div>
+    <div class="an-drop-text">Drop a <code>.unitypackage</code> or project folder here, or click to choose a package<br>
+      <span class="an-drop-sub">Unity's <code>Library</code> cache is skipped, so dropping the whole project is fine.</span></div>
+    <input type="file" id="pc-file" accept=".unitypackage" multiple hidden>
+    <input type="file" id="pc-dir" webkitdirectory multiple hidden>
+  </div>
+  <div class="an-toolbar">
+    <button type="button" class="an-btn an-btn-primary" id="pc-sample">Try a sample project</button>
+    <button type="button" class="an-btn" id="pc-pick-dir">Choose project folder&hellip;</button>
+    <button type="button" class="an-btn" id="pc-download" hidden>Download report JSON</button>
+    <span class="an-fineprint" id="pc-status" role="status" aria-live="polite"></span>
+  </div>
+  <div id="pc-results"></div>
+</section>
+
+<section class="doc-section" id="what-it-checks">
+  <h2>What it checks</h2>
+  <ul>
+    <li><strong>Problems</strong> &mdash; every <a href="reference/sdk3-lint-rules.html">SDK3 lint rule</a>:
+      parameter budget, menus, descriptor references, visemes, animator controllers, clips, PhysBones and
+      Android readiness. Each rule links to its explanation.</li>
+    <li><strong>Performance rank</strong> &mdash; for each prefab or scene with an Avatar Descriptor,
+      <a href="reference/performance-stats.html">every metric</a> against VRChat's PC and Android limits,
+      worst first.</li>
+  </ul>
+  <p>
+    A package often leaves out files its assets point to, such as shaders or SDK assets. Those show up as
+    missing references even though they exist in the original project; drop the project folder for the
+    complete picture. To inspect one model in 3D, use the <a href="analyzer.html">avatar inspector</a>.
+  </p>
+</section>
+
+<section class="doc-section" id="cli">
+  <h2>From the command line</h2>
+  <p>The CLI reads the same inputs, and <code>avatar lint</code> exits non-zero on errors, so it can gate CI.</p>
+  <div class="cli"><code>avatar lint MyAvatar.unitypackage
+avatar stats path/to/UnityProject --json</code></div>
+</section>
+
+<nav class="see-also" aria-label="See also">
+  <span class="see-also-label">See also</span>
+  <a href="analyzer.html">Avatar inspector</a>
+  <a href="reference/sdk3-lint-rules.html">Lint rules</a>
+  <a href="reference/performance-stats.html">Performance stats</a>
+  <a href="cli/index.html">CLI commands</a>
+</nav>

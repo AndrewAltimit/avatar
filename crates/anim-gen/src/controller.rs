@@ -150,7 +150,7 @@ impl AnimatorController {
             e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
             e.kv("m_PrefabInstance", "{fileID: 0}");
             e.kv("m_PrefabAsset", "{fileID: 0}");
-            e.kv("m_Name", &self.name);
+            e.kv_str("m_Name", &self.name);
             e.kv("serializedVersion", "5");
 
             // m_AnimatorParameters
@@ -159,7 +159,7 @@ impl AnimatorController {
             } else {
                 e.key("m_AnimatorParameters");
                 for p in &self.parameters {
-                    e.line(&format!("- m_Name: {}", p.name));
+                    e.item_str("m_Name", &p.name);
                     e.indented(|e| {
                         e.kv_i64("m_Type", p.param_type.raw());
                         e.kv_i64("m_DefaultFloat", 0);
@@ -178,7 +178,7 @@ impl AnimatorController {
                 for layer in &self.layers {
                     e.line("- serializedVersion: 5");
                     e.indented(|e| {
-                        e.kv("m_Name", &layer.name);
+                        e.kv_str("m_Name", &layer.name);
                         e.kv_ref("m_StateMachine", &ObjectRef::local(layer.state_machine_id));
                         e.kv("m_Mask", "{fileID: 0}");
                         e.kv("m_Motions", "[]");

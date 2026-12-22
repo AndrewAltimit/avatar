@@ -25,6 +25,10 @@ new assets is a separate concern (`avatar-anim-gen`). Full detail:
 - `UnityDocument` — one document: class id, file id, and helpers `is_monobehaviour()`,
   `script_guid()`, `name()`.
 - `meta_guid(meta_text)` — pull the GUID out of a `.meta` file.
+- `ProjectSource` — where a project's files come from: `DiskSource`, or `MemorySource` for a
+  `.unitypackage`'s contents or browser-supplied files. Lint, stats and vpm read only through it.
+  `walk_assets` returns files in sorted order; `par_map` is the order-preserving parallel map the
+  project passes parse with.
 - `field_i64` / `field_f64` / `field_bool` / `field_str` — tolerant accessors over parsed YAML nodes.
 - `UnityFile::parse_lossy(text)` — same split, but **skips** any document body `yaml-rust2` rejects
   instead of failing the file (large scenes occasionally serialize scalars it can't parse; used by the

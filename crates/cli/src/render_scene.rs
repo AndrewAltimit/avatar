@@ -9,6 +9,7 @@ use avatar_mesh::RawMesh;
 use avatar_render::{Camera, Light, RenderMesh, Scene, Texture};
 use glam::{Mat4, Quat, Vec3};
 
+use crate::project_materials::ProjectMaterials;
 use crate::texture::{SlotStyle, TextureSet, split_by_material};
 
 /// A chain-length preview: scale the offsets of every bone *below* the bones matching `hinge`
@@ -325,7 +326,8 @@ fn auto_upright(scene: &avatar_fbx::FbxScene, meshes: &[RawMesh]) -> Mat4 {
 /// linear-blend skinning blends opposing rotations and the mesh collapses into spikes. Raw control
 /// points are always a clean, undeformed bind; orientation is recovered by [`auto_upright`], which
 /// measures the hips→head axis in this same space. Each mesh is split by material so its texture and
-/// diffuse tint (from the FBX-embedded materials) come through; meshes without materials fall back to
+/// diffuse tint come through (from the Unity project the FBX is in, see [`ProjectMaterials`], else
+/// from the FBX-embedded materials); meshes without materials fall back to
 /// a per-submesh palette colour so parts stay visually distinct.
 pub fn load_avatar_placed(
     path: &Path,
@@ -340,8 +342,8 @@ pub fn load_avatar_placed(
         .to_ascii_lowercase();
     let fbx_dir = path.parent().unwrap_or_else(|| Path::new("."));
 
-    // (mesh, world placement) pairs, importer-specific.
-    let (meshes, places): (Vec<RawMesh>, Vec<Mat4>) = match ext.as_str() {
+    // Meshes, their world placements and their object names, importer-specific.
+    let (meshes, places, names): (Vec<RawMesh>, Vec<Mat4>, Vec<String>) = match ext.as_str() {
         "fbx" => {
             let doc = avatar_fbx::FbxDocument::load(path)?;
             let scene = doc.scene();
@@ -367,7 +369,9 @@ pub fn load_avatar_placed(
                     }
                 })
                 .collect();
-            (meshes, places)
+            let name = |m: &RawMesh| scene.object(m.model_id).map(|o| o.name.clone());
+            let names = meshes.iter().map(|m| name(m).unwrap_or_default()).collect();
+            (meshes, places, names)
         }
         // glTF is defined as Y-up; meshes come back in usable space.
         "gltf" | "glb" => {
@@ -379,10 +383,16 @@ pub fn load_avatar_placed(
                 bail!("--stretch / --pose are supported for .fbx avatars only");
             }
             let places = vec![extra; meshes.len()];
-            (meshes, places)
+            let names = vec![String::new(); meshes.len()];
+            (meshes, places, names)
         }
         other => bail!("unsupported avatar format '.{other}' (expected .fbx, .gltf, or .glb)"),
     };
+
+    let mut project = ProjectMaterials::of(path, how.pose_prefab.as_deref());
+    if let Some(used_in) = project.as_ref().and_then(|p| p.used_in.as_deref()) {
+        println!("materials: from {}", used_in.display());
+    }
 
     let mut out = Vec::new();
     for (i, (m, place)) in meshes.iter().zip(places).enumerate() {
@@ -392,6 +402,14 @@ pub fn load_avatar_placed(
         let fallback = color_for(i);
         let style = |slot: usize| -> SlotStyle {
             let mat = m.materials.get(slot);
+            let material = mat.map_or("", |mm| mm.name.as_str());
+            if !tex.is_overridden(material)
+                && let Some(style) = project
+                    .as_mut()
+                    .and_then(|p| p.style(&names[i], slot, material, tex))
+            {
+                return style;
+            }
             let texture = mat.and_then(|mm| tex.resolve_fbx_material(fbx_dir, mm));
             let color = mat
                 .and_then(|mm| mm.diffuse_color)

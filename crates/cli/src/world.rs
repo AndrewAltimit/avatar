@@ -133,7 +133,7 @@ fn find_shallowest_scene(dir: &Path) -> Option<PathBuf> {
 }
 
 /// Walk upward to the directory that contains an `Assets/` folder.
-fn project_root_of(scene: &Path) -> Option<PathBuf> {
+pub(crate) fn project_root_of(scene: &Path) -> Option<PathBuf> {
     let mut dir = scene.parent();
     while let Some(d) = dir {
         if d.join("Assets").is_dir() {
@@ -145,7 +145,7 @@ fn project_root_of(scene: &Path) -> Option<PathBuf> {
 }
 
 /// Build a `guid -> asset path` index from every `.meta` under the project's `Assets/`.
-fn build_guid_index(root: &Path) -> HashMap<String, PathBuf> {
+pub(crate) fn build_guid_index(root: &Path) -> HashMap<String, PathBuf> {
     let files = avatar_unity_yaml::walk_assets(&root.join("Assets"));
     avatar_unity_yaml::build_guid_index(&files)
 }
@@ -243,7 +243,7 @@ fn load_fbx(path: &Path, meta_scale: (f32, bool)) -> Option<FbxAsset> {
     let doc = avatar_fbx::FbxDocument::load(path).ok()?;
     let scene = doc.scene();
     let up = up_axis_correction(scene.global_settings.up_axis);
-    let usf = scene.global_settings.unit_scale_factor.unwrap_or(100.0) as f32;
+    let usf = scene.global_settings.unit_scale_factor.unwrap_or(1.0) as f32;
     let (global_scale, use_file_scale) = meta_scale;
     // Unity: with "Convert Units" on, file units (FBX cm base → UnitScaleFactor/100 metres) scale the
     // model; off, only the global scale factor applies.
@@ -293,7 +293,7 @@ fn read_model_import_scale(fbx_path: &Path) -> (f32, bool) {
 /// material *name* → the project `.mat` asset GUID Unity remapped it to. This is where the real
 /// textures of an imported model live (the FBX-embedded material is often a placeholder), so a
 /// prefab-instanced model is textured by resolving its materials through this map.
-fn read_material_remap(fbx_path: &Path) -> HashMap<String, String> {
+pub(crate) fn read_material_remap(fbx_path: &Path) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let meta = fbx_path.with_extension(
         fbx_path
@@ -374,7 +374,7 @@ fn find_in_keyed_list<'a>(list: &'a Yaml, key: &str) -> Option<&'a Yaml> {
 }
 
 /// Resolve a scene material GUID to a render style (decoded `_MainTex` + `_Color` tint), cached.
-fn resolve_scene_material(
+pub(crate) fn resolve_scene_material(
     guid: &str,
     guid_index: &HashMap<String, PathBuf>,
     tex: &mut TextureSet,

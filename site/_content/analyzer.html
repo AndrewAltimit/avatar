@@ -69,7 +69,7 @@
       resolved from, its size, and whether it uses alpha.</li>
     <li><strong>Overview</strong> &mdash; the headline numbers (humanoid-ready, PC and Android rank,
       triangles, bones, materials, blendshapes) and one aggregated issues list: missing or duplicate
-      humanoid bones, extra skeleton roots, a unit scale other than 100 or a non-Y up axis in the
+      humanoid bones, extra skeleton roots, a non-standard unit scale or a non-Y up axis in the
       file's global settings, meshes with no material, and so on &mdash; each with a plain-language
       explanation of what Unity or VRChat will do about it.</li>
     <li><strong>Humanoid rig</strong> &mdash; infers the Unity humanoid mapping from the bone
@@ -87,7 +87,10 @@
       the browser, with its dimensions and the path the FBX references).</li>
     <li><strong>Blendshapes</strong> &mdash; every blendshape channel grouped by mesh, with the
       fifteen VRChat visemes as a checklist (the same cross-check <code>avatar lint</code> runs
-      against a descriptor's viseme setup), blink shapes, expression shapes, and a search filter.</li>
+      against a descriptor's viseme setup), blink shapes, expression shapes, and a search filter. Each channel has a slider that applies
+      its shape in the 3D view; several combine, and <em>Play visemes</em> cycles through the ones
+      the file has (one per press if your system asks for reduced motion). A channel with
+      in-between shapes is previewed with its full-weight shape only.</li>
     <li><strong>Raw JSON</strong> &mdash; the full report, the same shape as
       <code>avatar describe --json</code>, downloadable as a file.</li>
   </ul>

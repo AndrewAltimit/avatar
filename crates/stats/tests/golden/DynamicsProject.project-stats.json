@@ -3,10 +3,13 @@
     "android_overall": "Good",
     "kind": "avatar",
     "not_evaluated": [
-      "PhysBone transforms of 1 component(s) (unresolved root transform)"
+      "Bounds Size",
+      "Face Tracking Operations",
+      "Forwarded Parameters",
+      "PhysBone transforms of 1 component(s) (root or child bones not in this file)"
     ],
     "pc_overall": "Excellent",
-    "source": "Assets/Avatar/Avatar.prefab (Avatar Descriptor)",
+    "source": "Assets/Avatar/Avatar.prefab (Avatar)",
     "stats": [
       {
         "android": "Excellent",
@@ -117,6 +120,13 @@
         "android": "Excellent",
         "android_value": 0,
         "name": "Particle Collision",
+        "pc": "Excellent",
+        "value": 0
+      },
+      {
+        "android": "Excellent",
+        "android_value": 0,
+        "name": "Raycasts",
         "pc": "Excellent",
         "value": 0
       },

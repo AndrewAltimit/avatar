@@ -2,9 +2,13 @@
   {
     "android_overall": "Excellent",
     "kind": "avatar",
-    "not_evaluated": [],
+    "not_evaluated": [
+      "Bounds Size",
+      "Face Tracking Operations",
+      "Forwarded Parameters"
+    ],
     "pc_overall": "Excellent",
-    "source": "Assets/Avatar/Avatar.prefab (Avatar Descriptor)",
+    "source": "Assets/Avatar/Avatar.prefab (Avatar)",
     "stats": [
       {
         "android": "Excellent",
@@ -115,6 +119,13 @@
         "android": "Excellent",
         "android_value": 0,
         "name": "Particle Collision",
+        "pc": "Excellent",
+        "value": 0
+      },
+      {
+        "android": "Excellent",
+        "android_value": 0,
+        "name": "Raycasts",
         "pc": "Excellent",
         "value": 0
       },

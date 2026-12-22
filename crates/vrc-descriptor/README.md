@@ -7,7 +7,7 @@ Typed extraction of VRChat SDK3 avatar data assets. Package `avatar-vrc-descript
 
 Extracts the SDK3 assets that carry the most well-defined rules:
 
-- **Expression Parameters** — the 256-bit sync budget (Bool = 1 bit, Int/Float = 8; only
+- **Expression Parameters** — the 256-bit sync budget (Bool = 1 bit, Int/Float = their bit width, 8 by default; only
   `networkSynced` params count).
 - **Expression Menus** — the 8-control limit and sub-menu nesting.
 - **VRC Avatar Descriptor** — view position, viseme lip-sync, eye-look config, expression refs, and
@@ -19,6 +19,9 @@ captured for reference.
 
 ## Key API
 
+- `dynamics` — PhysBones, contacts, constraints, and raycasts in a prefab/scene: component
+  recognition (`VrcComponent`), PhysBone reach, constraint depth, and the mobile hard caps. Shared by
+  `avatar-stats` and `avatar-lint`.
 - `VrcAsset` — the classifier result: `Parameters(ExpressionParameters)`, `Menu(ExpressionsMenu)`,
   or `Descriptor(Box<AvatarDescriptor>)`.
 - `ExpressionParameters`, `ExpressionsMenu`, `AvatarDescriptor` (+ `EyeLookSettings`,

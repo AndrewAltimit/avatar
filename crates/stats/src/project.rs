@@ -5,8 +5,7 @@
 //! Three things are measured per avatar:
 //! - **Components**, counted by stable Unity **class id** (renderers, particles, lights, …) and —
 //!   for the VRChat dynamics `MonoBehaviour`s, like `avatar-vrc-descriptor` — **structurally** by
-//!   their distinctive serialized fields (`collisionTags` ⇒ contact, `bonesAsSpheres`/`insideBounds`
-//!   ⇒ collider, `endpointPosition`/`multiChildType` ⇒ PhysBone).
+//!   their distinctive serialized fields ([`avatar_vrc_descriptor::dynamics`]).
 //! - **Triangles**, by resolving each renderer's mesh reference (`m_Mesh` guid) through the
 //!   project's `.meta` index to its **source FBX**, loading it, and summing its triangles. Distinct
 //!   source files are counted once (so an avatar split into several renderers over one body FBX
@@ -20,34 +19,39 @@
 //!   an endpoint per chain tip when `endpointPosition` is set) and multiplying by the colliders
 //!   assigned to that PhysBone — VRChat's two Avatar-Dynamics cost metrics.
 //!
-//! - **Total particle count**, by parsing each `ParticleSystem`'s emission modules and estimating
-//!   its live-particle ceiling as `min(maxParticles, ceil(rate × lifetime))`, summed across systems.
-//! - **Constraint count & depth**, by tallying Unity built-in constraints (class ids 320–325) and
-//!   VRChat constraint `MonoBehaviour`s (recognized structurally), and walking the constraint→source
-//!   graph for the longest chain of constraints that drive one another.
+//! - **Total particle count**, the sum of every `ParticleSystem`'s max particles.
+//! - **Constraint count & depth**, by tallying Unity and VRChat constraints and walking the
+//!   constraint→source graph for the longest chain of constraints that drive one another.
 //!
-//! Scope: each avatar is counted over the whole file that declares it — accurate for the common
-//! "one avatar per prefab" case.
+//! Scope: the descriptor's GameObject and everything below it ([`avatars_in`]), so a scene's own light
+//! or a second avatar isn't charged to this one. Nested prefab/model instances are *not* expanded: their content is
+//! in other assets, so a report on a file that nests any says so in `not_evaluated`.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use avatar_fbx::FbxDocument;
 use avatar_unity_yaml::{
-    UnityFile, Yaml, build_guid_index, field_f64, field_i64, meta_path, relative, walk_assets,
+    DiskSource, ProjectSource, UnityFile, Yaml, build_project_guid_index, field_i64, meta_path,
+    par_map, relative,
 };
 use avatar_vpm::UnityProject;
-use avatar_vrc_descriptor::{AssetRef, VrcAsset, extract};
+use avatar_vrc_descriptor::dynamics::{
+    Constraints, PhysBoneDynamics, VrcComponent, nested_instance_count, resolve_constraints,
+    resolve_physbone_dynamics,
+};
+use avatar_vrc_descriptor::{AssetRef, AvatarScope, avatars_in};
 
 use crate::texture::estimate_bytes;
 use crate::{Metric, MetricStat, PerfReport, Platform};
 
-/// Rank-affecting metrics the project view still does not measure. Everything the file layer can
-/// reproduce — including mesh-particle polygons and the particle trail/collision flags — is now
-/// measured, so this list is empty; an individual metric still *adds* a note when its inputs were
-/// incomplete (a lower bound), via [`Counts::into_report`].
-const PROJECT_NOT_EVALUATED: &[&str] = &[];
+/// Metrics VRChat ranks that the project view never measures. An individual metric also *adds* a
+/// note when its inputs were incomplete (a lower bound), via [`Counts::into_report`].
+const PROJECT_NOT_EVALUATED: &[&str] = &[
+    "Bounds Size",
+    "Face Tracking Operations",
+    "Forwarded Parameters",
+];
 
 /// Maps each asset GUID to the file it describes (`.meta` minus the `.meta` suffix).
 type GuidIndex = HashMap<String, PathBuf>;
@@ -61,51 +65,120 @@ type MaterialCache = HashMap<String, Vec<String>>;
 type TextureCache = HashMap<String, Option<(u64, u64)>>;
 
 /// The shared, per-project resolution caches threaded through every avatar in one analysis.
-#[derive(Default)]
-struct Resolver {
+struct Resolver<'a> {
+    source: &'a dyn ProjectSource,
     triangles: TriangleCache,
     materials: MaterialCache,
     textures: TextureCache,
 }
 
+impl<'a> Resolver<'a> {
+    fn new(source: &'a dyn ProjectSource) -> Self {
+        Resolver {
+            source,
+            triangles: TriangleCache::default(),
+            materials: MaterialCache::default(),
+            textures: TextureCache::default(),
+        }
+    }
+
+    /// Triangle count of an FBX, loaded at most once per path.
+    fn fbx_triangles(&mut self, path: &Path) -> Option<u64> {
+        if let Some(cached) = self.triangles.get(path) {
+            return *cached;
+        }
+        let count =
+            self.source.open(path).ok().and_then(|file| {
+                avatar_fbx::count_triangles(file, &path.display().to_string()).ok()
+            });
+        self.triangles.insert(path.to_path_buf(), count);
+        count
+    }
+
+    /// The texture GUIDs a material (by guid) references, via its `m_SavedProperties.m_TexEnvs`.
+    fn material_textures(&mut self, mat_guid: &str, guids: &GuidIndex) -> &[String] {
+        let source = self.source;
+        self.materials
+            .entry(mat_guid.to_string())
+            .or_insert_with(|| {
+                guids
+                    .get(mat_guid)
+                    .and_then(|path| source.read_text(path))
+                    .and_then(|text| UnityFile::parse(&text).ok())
+                    .map(|file| texture_guids_of_material(&file))
+                    .unwrap_or_default()
+            })
+    }
+
+    /// Estimated `(PC, Android)` VRAM (bytes) for a texture by guid, computed once and cached.
+    fn texture_bytes(&mut self, tex_guid: &str, guids: &GuidIndex) -> Option<(u64, u64)> {
+        if let Some(cached) = self.textures.get(tex_guid) {
+            return *cached;
+        }
+        let bytes = guids.get(tex_guid).and_then(|image_path| {
+            // The import settings live in the sibling `<image>.meta`; defaults if it's absent.
+            let meta = self
+                .source
+                .read_text(&meta_path(image_path))
+                .unwrap_or_default();
+            let image = self.source.read(image_path).ok()?;
+            // Both platforms share the same image; they differ only in compression format.
+            let pc = estimate_bytes(image_path, &image, &meta, Platform::Pc)?;
+            let android = estimate_bytes(image_path, &image, &meta, Platform::Android)?;
+            Some((pc, android))
+        });
+        self.textures.insert(tex_guid.to_string(), bytes);
+        bytes
+    }
+}
+
 /// Compute performance stats for every avatar in the Unity project at or above `path`. Returns one
-/// [`PerfReport`] per prefab/scene that contains a VRC Avatar Descriptor; empty if none are found.
+/// [`PerfReport`] per VRC Avatar Descriptor in its prefabs and scenes; empty if there are none.
 pub fn analyze_project(path: &Path) -> Result<Vec<PerfReport>> {
-    let project = UnityProject::discover(path)?;
+    analyze_project_in(&DiskSource, &UnityProject::discover(path)?)
+}
 
-    let assets = project.assets_dir();
-    let files = if assets.is_dir() {
-        walk_assets(&assets)
-    } else {
-        Vec::new()
-    };
+/// [`analyze_project`] over any [`ProjectSource`] — e.g. an unextracted `.unitypackage`.
+pub fn analyze_project_in(
+    source: &dyn ProjectSource,
+    project: &UnityProject,
+) -> Result<Vec<PerfReport>> {
+    let files = source.walk(&project.assets_dir());
+    let guids = build_project_guid_index(source, &project.root, &files);
+    let mut resolver = Resolver::new(source);
 
-    let guids = build_guid_index(&files);
-    let mut resolver = Resolver::default();
+    let candidates: Vec<&PathBuf> = files.iter().filter(|p| is_scene_or_prefab(p)).collect();
+    // Only avatar-defining files are kept; the rest are dropped as soon as they are parsed.
+    let avatars = par_map(&candidates, |path| {
+        // One bad byte shouldn't hide an avatar, so decode leniently, as lint does.
+        let bytes = source.read(path).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
+        // Few files declare an avatar, and parsing a big scene to find that out is slow. These are
+        // the fields a descriptor is recognized by.
+        if !(text.contains("baseAnimationLayers") && text.contains("ViewPosition")) {
+            return None;
+        }
+        let (file, failures) = UnityFile::parse_reporting(&text);
+        let avatars = avatars_in(&file);
+        (!avatars.is_empty()).then_some((*path, avatars, failures.len()))
+    });
 
     let mut reports = Vec::new();
-    for file_path in &files {
-        if !is_scene_or_prefab(file_path) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(file_path) else {
-            continue;
-        };
-        let Ok(file) = UnityFile::parse(&text) else {
-            continue;
-        };
-        let Some(avatar) = avatar_label(&file) else {
-            continue; // not an avatar-defining file.
-        };
-
-        let counts = Counts::of(&file);
-        let geometry = resolve_geometry(&file, &guids, &mut resolver.triangles);
+    let avatars = avatars
+        .into_iter()
+        .flatten()
+        .flat_map(|(path, avatars, skipped)| avatars.into_iter().map(move |a| (path, a, skipped)));
+    for (file_path, AvatarScope { name, file, .. }, skipped) in avatars {
+        let mut counts = Counts::of(&file);
+        counts.unparsed_objects = skipped;
+        let geometry = resolve_geometry(&file, &guids, &mut resolver);
         let texture_memory = resolve_texture_memory(&file, &guids, &mut resolver);
         let bones = bone_count(&file);
         let dynamics = resolve_physbone_dynamics(&file);
-        let particles = resolve_particles(&file, &guids, &mut resolver.triangles);
+        let particles = resolve_particles(&file, &guids, &mut resolver);
         let constraints = resolve_constraints(&file);
-        let source = format!("{} ({avatar})", relative(&project.root, file_path));
+        let name = name.as_deref().unwrap_or("Avatar Descriptor");
+        let source = format!("{} ({name})", relative(&project.root, file_path));
         reports.push(counts.into_report(
             source,
             &geometry,
@@ -120,17 +193,6 @@ pub fn analyze_project(path: &Path) -> Result<Vec<PerfReport>> {
     Ok(reports)
 }
 
-/// The avatar's name if this file declares one (carries a VRC Avatar Descriptor), else `None`.
-fn avatar_label(file: &UnityFile) -> Option<String> {
-    extract(file).into_iter().find_map(|asset| match asset {
-        VrcAsset::Descriptor(d) => Some(
-            d.asset_name
-                .unwrap_or_else(|| "Avatar Descriptor".to_string()),
-        ),
-        _ => None,
-    })
-}
-
 /// The triangle side of an avatar, resolved through the project's mesh references.
 struct Geometry {
     /// Triangles summed across the distinct source FBX files the avatar's meshes resolve to.
@@ -143,7 +205,7 @@ struct Geometry {
 /// Resolve every renderer's mesh reference to its source FBX and sum triangles. Skinned mesh
 /// renderers (class 137) carry `m_Mesh` directly; mesh renderers (class 23) read it from the
 /// sibling mesh filter (class 33), so both `m_Mesh`-bearing classes are gathered.
-fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCache) -> Geometry {
+fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, resolver: &mut Resolver) -> Geometry {
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
     let mut triangles = 0u64;
     let mut unresolved = 0usize;
@@ -160,7 +222,7 @@ fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCac
             Some(path) if is_fbx(path) => {
                 // Count each distinct source FBX once (its triangles cover all its sub-meshes).
                 if seen_files.insert(path.clone()) {
-                    match fbx_triangles(path, cache) {
+                    match resolver.fbx_triangles(path) {
                         Some(n) => triangles += n,
                         None => unresolved += 1, // FBX failed to load/parse.
                     }
@@ -174,20 +236,6 @@ fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCac
         triangles,
         unresolved_meshes: unresolved,
     }
-}
-
-/// Triangle count of an FBX, loaded at most once per path.
-fn fbx_triangles(path: &Path, cache: &mut TriangleCache) -> Option<u64> {
-    if let Some(cached) = cache.get(path) {
-        return *cached;
-    }
-    let count = (|| {
-        let doc = FbxDocument::load(path).ok()?;
-        let meshes = doc.meshes().ok()?;
-        Some(meshes.iter().map(|m| (m.indices.len() / 3) as u64).sum())
-    })();
-    cache.insert(path.to_path_buf(), count);
-    count
 }
 
 /// VRChat's bone count: distinct bone transforms across all skinned mesh renderers (`m_Bones`).
@@ -218,214 +266,16 @@ fn is_fbx(path: &Path) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case("fbx"))
 }
 
-/// The transform hierarchy of a prefab/scene: for each Transform (`m_GameObject`/`m_Children`),
-/// the children it parents and the transform sitting on each GameObject. Built once per file so the
-/// PhysBone walk can resolve a `rootTransform` (or a root-less PhysBone's own GameObject) to its
-/// descendant chain.
-struct Hierarchy {
-    /// Transform fileID → its child transform fileIDs (from `m_Children`).
-    children: HashMap<i64, Vec<i64>>,
-    /// GameObject fileID → the fileID of the Transform attached to it (from `m_GameObject`).
-    transform_of_gameobject: HashMap<i64, i64>,
-    /// Transform fileID → the GameObject fileID it sits on (the reverse map, for source refs).
-    gameobject_of_transform: HashMap<i64, i64>,
-}
-
-impl Hierarchy {
-    fn of(file: &UnityFile) -> Self {
-        let mut children = HashMap::new();
-        let mut transform_of_gameobject = HashMap::new();
-        let mut gameobject_of_transform = HashMap::new();
-        for doc in &file.documents {
-            // Transform (4) and RectTransform (224) both carry the hierarchy fields.
-            if !matches!(doc.class_id, 4 | 224) {
-                continue;
-            }
-            if let Some(go) = field_i64(&doc.body["m_GameObject"], "fileID") {
-                transform_of_gameobject.insert(go, doc.file_id);
-                gameobject_of_transform.insert(doc.file_id, go);
-            }
-            let kids: Vec<i64> = doc.body["m_Children"]
-                .as_vec()
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|c| field_i64(c, "fileID"))
-                        .filter(|&id| id != 0)
-                        .collect()
-                })
-                .unwrap_or_default();
-            children.insert(doc.file_id, kids);
-        }
-        Hierarchy {
-            children,
-            transform_of_gameobject,
-            gameobject_of_transform,
-        }
-    }
-
-    /// `true` if `id` is a transform we know about (so a root reference into it is resolvable).
-    fn has(&self, id: i64) -> bool {
-        self.children.contains_key(&id)
-    }
-
-    /// The GameObject a transform sits on, if known.
-    fn gameobject_of_transform(&self, transform_id: i64) -> Option<i64> {
-        self.gameobject_of_transform.get(&transform_id).copied()
-    }
-
-    /// Count the transforms in the subtree rooted at `id` (including `id`) and the chain tips
-    /// (leaves) within it, skipping any transform in `ignored` and its descendants.
-    fn walk(&self, id: i64, ignored: &HashSet<i64>, nodes: &mut u64, leaves: &mut u64) {
-        self.walk_inner(id, ignored, &mut HashSet::new(), nodes, leaves);
-    }
-
-    /// Recursion body of [`walk`](Self::walk), carrying a `seen` set so a malformed prefab whose
-    /// `m_Children` lists form a cycle (impossible in a valid Unity tree, but not in hand-crafted or
-    /// corrupted YAML) terminates instead of overflowing the stack — a visited transform is treated
-    /// as an already-counted leaf.
-    fn walk_inner(
-        &self,
-        id: i64,
-        ignored: &HashSet<i64>,
-        seen: &mut HashSet<i64>,
-        nodes: &mut u64,
-        leaves: &mut u64,
-    ) {
-        if !seen.insert(id) {
-            return;
-        }
-        *nodes += 1;
-        let kids: Vec<i64> = self
-            .children
-            .get(&id)
-            .map(|cs| {
-                cs.iter()
-                    .copied()
-                    .filter(|c| {
-                        !ignored.contains(c) && self.children.contains_key(c) && !seen.contains(c)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if kids.is_empty() {
-            *leaves += 1; // a chain tip — gets an endpoint bone when endpointPosition is set.
-            return;
-        }
-        for child in kids {
-            self.walk_inner(child, ignored, seen, nodes, leaves);
-        }
-    }
-}
-
-/// VRChat's two Avatar-Dynamics cost metrics, summed over the avatar's PhysBones.
-struct PhysBoneDynamics {
-    /// Total transforms moved by all PhysBones (each PhysBone's descendant chain under its root,
-    /// minus ignored subtrees, plus an endpoint per chain tip when `endpointPosition` is set).
-    affected_transforms: u64,
-    /// Σ over PhysBones of `affected_transforms × assigned colliders` — the per-frame collision
-    /// checks VRChat budgets.
-    collision_checks: u64,
-    /// PhysBones whose `rootTransform` couldn't be resolved in this file (e.g. a stripped nested-
-    /// prefab transform) — they contribute nothing, so both totals are a lower bound.
-    unresolved: usize,
-}
-
-/// Resolve PhysBone affected-transform and collision-check counts by walking the transform hierarchy
-/// under each PhysBone's root. A PhysBone is recognized structurally (like the component tally) by
-/// its `endpointPosition`/`multiChildType` fields; its root is `rootTransform` when set, else the
-/// transform on the PhysBone's own GameObject.
-///
-/// This is an **estimate**: it follows VRChat's documented model (root transform is the immovable
-/// anchor and is not counted; each remaining descendant is one affected transform; a non-zero
-/// `endpointPosition` appends one endpoint bone per chain tip) but does not model every
-/// `multiChildType` nuance, and can't see transforms stripped out of a nested-prefab override.
-fn resolve_physbone_dynamics(file: &UnityFile) -> PhysBoneDynamics {
-    let hierarchy = Hierarchy::of(file);
-    let mut affected_transforms = 0u64;
-    let mut collision_checks = 0u64;
-    let mut unresolved = 0usize;
-
-    for doc in &file.documents {
-        if doc.class_id != 114 || !is_physbone(&doc.body) {
-            continue;
-        }
-
-        // Root: explicit `rootTransform`, else the transform on the PhysBone's own GameObject.
-        let root = match field_i64(&doc.body["rootTransform"], "fileID") {
-            Some(id) if id != 0 => id,
-            _ => {
-                let go = field_i64(&doc.body["m_GameObject"], "fileID").unwrap_or(0);
-                hierarchy
-                    .transform_of_gameobject
-                    .get(&go)
-                    .copied()
-                    .unwrap_or(0)
-            }
-        };
-        if root == 0 || !hierarchy.has(root) {
-            unresolved += 1;
-            continue;
-        }
-
-        let ignored: HashSet<i64> = doc.body["ignoreTransforms"]
-            .as_vec()
-            .map(|list| {
-                list.iter()
-                    .filter_map(|t| field_i64(t, "fileID"))
-                    .filter(|&id| id != 0)
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let (mut nodes, mut leaves) = (0u64, 0u64);
-        hierarchy.walk(root, &ignored, &mut nodes, &mut leaves);
-        // The root is the anchor and isn't simulated; its descendants are the moving bones.
-        let mut affected = nodes.saturating_sub(1);
-        if has_endpoint(&doc.body) {
-            affected += leaves; // one endpoint bone appended to each chain tip.
-        }
-
-        affected_transforms += affected;
-        collision_checks += affected * collider_count(&doc.body);
-    }
-
-    PhysBoneDynamics {
-        affected_transforms,
-        collision_checks,
-        unresolved,
-    }
-}
-
-/// `true` if this `MonoBehaviour` body is a VRChat PhysBone (same structural test as the count).
-fn is_physbone(body: &Yaml) -> bool {
-    !body["endpointPosition"].is_badvalue() || !body["multiChildType"].is_badvalue()
-}
-
-/// `true` if a PhysBone's `endpointPosition` is non-zero (so VRChat appends an endpoint bone).
-fn has_endpoint(body: &Yaml) -> bool {
-    let ep = &body["endpointPosition"];
-    ["x", "y", "z"]
-        .iter()
-        .any(|axis| avatar_unity_yaml::field_f64(ep, axis).is_some_and(|v| v != 0.0))
-}
-
-/// Number of colliders assigned to a PhysBone (`colliders` entries that reference something).
-fn collider_count(body: &Yaml) -> u64 {
-    body["colliders"].as_vec().map_or(0, |list| {
-        list.iter().filter(|c| AssetRef::parse(c).is_set()).count() as u64
-    })
-}
-
-/// The estimated total live-particle count across the avatar's particle systems, plus the
-/// mesh-particle polygon cost and the trail/collision flag tallies.
+/// The total particle count across the avatar's particle systems, plus the mesh-particle polygon
+/// cost and the trail/collision tallies.
 struct Particles {
-    /// Σ over `ParticleSystem`s of `min(maxParticles, ceil(rate × lifetime))`.
+    /// Σ over `ParticleSystem`s of `maxNumParticles`.
     total: u64,
-    /// Particle systems whose emission/init modules couldn't be parsed (no `InitialModule`, etc.) —
-    /// they contribute nothing, so `total` is a lower bound.
+    /// Particle systems with no readable `InitialModule` — they contribute nothing, so `total` is
+    /// a lower bound.
     unparsed: usize,
-    /// Σ over mesh-mode particle renderers of `mesh triangles × the sibling system's live-particle
-    /// count` — the active polygons VRChat budgets for mesh particles.
+    /// Σ over mesh-mode particle renderers of `mesh triangles × the sibling system's max
+    /// particles` — VRChat's "Mesh Particle Active Polys".
     mesh_particle_triangles: u64,
     /// Particle systems with a `TrailModule.enabled: 1`.
     trail_systems: u64,
@@ -436,42 +286,35 @@ struct Particles {
     unresolved_mesh_particles: usize,
 }
 
-/// Estimate the avatar's total live-particle ceiling. For each `ParticleSystem` (class 198) this
-/// reproduces VRChat's own estimate, `min(maxNumParticles, ceil(rate × startLifetime))`, where the
-/// rate is the constant scalar from `EmissionModule.rateOverTime` (+ `rateOverDistance`) and the
-/// lifetime/cap come from `InitialModule`.
+/// Sum the avatar's particles. VRChat ranks "the sum of maxParticles across all particle systems"
+/// (<https://creators.vrchat.com/avatars/avatar-performance-ranking-system/>), whatever the emission
+/// rate would actually keep alive.
 ///
-/// This is an **estimate**: it reads the *constant* (scalar) value of each curve-able field and so
-/// approximates animated curves, bursts, and sub-emitters (which can spawn more) by their constant
-/// term — a close ballpark, not an exact ceiling. A system whose modules can't be read at all is
-/// **flagged** (counted in `unparsed`) rather than silently assumed to emit nothing.
-///
-/// It also tallies the **mesh-particle polygon cost** and the **trail/collision flags**. The
+/// It also tallies the **mesh-particle polygon cost** and the **trail/collision modules**. The
 /// `ParticleSystem` (class 198) and its `ParticleSystemRenderer` (class 199) sit on the same
 /// GameObject; they're paired by GameObject fileID. For each mesh-mode renderer
 /// (`m_RenderMode: 4`), the polygon cost is the triangles of its `m_Mesh` (resolved to a source FBX
-/// via the `.meta` index, like [`resolve_geometry`]) × the sibling system's live-particle count.
+/// via the `.meta` index, like [`resolve_geometry`]) × the sibling system's max particles.
 /// `TrailModule`/`CollisionModule` `enabled: 1` increment the flag counters.
-fn resolve_particles(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCache) -> Particles {
+fn resolve_particles(file: &UnityFile, guids: &GuidIndex, resolver: &mut Resolver) -> Particles {
     let mut total = 0u64;
     let mut unparsed = 0usize;
     let mut trail_systems = 0u64;
     let mut collision_systems = 0u64;
-    // GameObject fileID → that system's estimated live-particle count (for the renderer pairing).
+    // GameObject fileID → that system's max particles (for the renderer pairing).
     let mut particles_on_gameobject: HashMap<i64, u64> = HashMap::new();
 
     for doc in &file.documents {
         if doc.class_id != 198 {
             continue; // not a ParticleSystem.
         }
-        let estimate = estimate_particles(&doc.body);
-        match estimate {
+        let max = max_particles(&doc.body);
+        match max {
             Some(n) => total += n,
             None => unparsed += 1,
         }
         if let Some(go) = field_i64(&doc.body["m_GameObject"], "fileID") {
-            // Mesh-particle cost uses the system's live-particle count; 0 when unparseable.
-            particles_on_gameobject.insert(go, estimate.unwrap_or(0));
+            particles_on_gameobject.insert(go, max.unwrap_or(0));
         }
         if module_enabled(&doc.body["TrailModule"]) {
             trail_systems += 1;
@@ -508,7 +351,7 @@ fn resolve_particles(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCa
             .and_then(|go| particles_on_gameobject.get(&go).copied())
             .unwrap_or(0);
         match mesh.guid.as_deref().and_then(|g| guids.get(g)) {
-            Some(path) if is_fbx(path) => match fbx_triangles(path, cache) {
+            Some(path) if is_fbx(path) => match resolver.fbx_triangles(path) {
                 Some(tris) => mesh_particle_triangles += tris.saturating_mul(particles),
                 None => unresolved_mesh_particles += 1, // FBX failed to load/parse.
             },
@@ -532,205 +375,12 @@ fn module_enabled(module: &Yaml) -> bool {
     !module.is_badvalue() && field_i64(module, "enabled") == Some(1)
 }
 
-/// The live-particle ceiling of one `ParticleSystem` body, or `None` if its modules are unreadable.
-///
-/// `min(maxParticles, ceil(rate × lifetime))`. `maxParticles` (`InitialModule.maxNumParticles`)
-/// caps any rate; without it the estimate would be unbounded, so a system missing `InitialModule`
-/// is treated as unparseable.
-fn estimate_particles(body: &Yaml) -> Option<u64> {
+/// A `ParticleSystem`'s `maxNumParticles`, or `None` without a readable `InitialModule`.
+fn max_particles(body: &Yaml) -> Option<u64> {
     let init = &body["InitialModule"];
-    if init.is_badvalue() || init.is_null() {
-        return None; // can't bound the system without its initial module.
-    }
-    // The hard cap Unity enforces on simultaneously-live particles.
-    let max_particles = field_i64(init, "maxNumParticles").unwrap_or(1000).max(0) as u64;
-
-    // Start lifetime + emission rate are MinMaxCurves; read their constant scalar term.
-    let lifetime = curve_scalar(&init["startLifetime"]).unwrap_or(0.0).max(0.0);
-    let emission = &body["EmissionModule"];
-    let rate = curve_scalar(&emission["rateOverTime"])
-        .unwrap_or(0.0)
-        .max(0.0)
-        + curve_scalar(&emission["rateOverDistance"])
-            .unwrap_or(0.0)
-            .max(0.0);
-
-    let by_rate = (rate * lifetime).ceil();
-    // Clamp the float to a sane u64 before comparing with the integer cap.
-    let by_rate = if by_rate.is_finite() && by_rate >= 0.0 {
-        by_rate.min(u64::MAX as f64) as u64
-    } else {
-        0
-    };
-    Some(by_rate.min(max_particles))
-}
-
-/// Read the constant scalar value of a Unity `MinMaxCurve`. Such a field serializes as
-/// `{ scalar: <f>, minScalar: <f>, ... }` (newer) or as a bare number (older/simple). Returns the
-/// `scalar` when present, else the node parsed as a plain number, else `None`.
-fn curve_scalar(node: &Yaml) -> Option<f64> {
-    if node.is_badvalue() || node.is_null() {
-        return None;
-    }
-    if let Some(v) = field_f64(node, "scalar") {
-        return Some(v);
-    }
-    node.as_f64()
-        .or_else(|| node.as_i64().map(|i| i as f64))
-        .or_else(|| node.as_str().and_then(|s| s.parse().ok()))
-}
-
-/// The avatar's constraint tally and the depth of its deepest constraint chain.
-struct Constraints {
-    /// Total constraints: Unity built-ins (classes 320–325) + VRChat constraint MonoBehaviours.
-    count: u64,
-    /// Longest chain of constraints that drive one another (a constraint whose source GameObject
-    /// also carries a constraint). `None` when the chain couldn't be resolved (e.g. no usable
-    /// source references), in which case only the count is reported.
-    depth: Option<u64>,
-}
-
-/// Unity's built-in constraint class ids: Position/Rotation/Scale/Aim/Parent/LookAt.
-fn is_unity_constraint(class_id: u32) -> bool {
-    matches!(class_id, 320..=325)
-}
-
-/// `true` if a `MonoBehaviour` body is a VRChat constraint, recognized **structurally** (its script
-/// guid changes across SDK versions) by VRCConstraintBase's distinctive serialized fields:
-/// a `Sources` list of weighted `SourceTransform`s plus the `TargetTransform`/`AffectsPosition…`
-/// family. We accept the presence of `Sources` together with a `TargetTransform`.
-fn is_vrc_constraint(body: &Yaml) -> bool {
-    !body["Sources"].is_badvalue() && !body["TargetTransform"].is_badvalue()
-}
-
-/// Tally constraints and estimate the deepest constraint→source chain. Counts Unity built-in
-/// constraints (classes 320–325) and VRChat constraint MonoBehaviours (structural). Depth is the
-/// longest path through the graph where a constraint's *source* GameObject also carries a
-/// constraint — i.e. constraints feeding constraints; computed **conservatively** over the source
-/// references resolvable within this file.
-///
-/// This is an **estimate**: it follows source GameObject references it can see. An empty `Sources`
-/// list is a legitimate leaf (depth 1); but a source slot pointing at a transform absent from this
-/// file (e.g. a stripped nested-prefab override) means the chain can't be trusted — when any such
-/// slot is present the depth is reported as unknown (count only).
-fn resolve_constraints(file: &UnityFile) -> Constraints {
-    let hierarchy = Hierarchy::of(file);
-
-    // For each constraint, the GameObject it lives on and the source GameObjects it reads from.
-    // Keyed by the constraint's own fileID.
-    let mut on_gameobject: HashMap<i64, i64> = HashMap::new();
-    let mut sources: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut count = 0u64;
-    // A non-zero source slot that didn't resolve to a GameObject in this file — its presence means
-    // the chain is incomplete and depth can't be trusted.
-    let mut unresolved_source = false;
-
-    for doc in &file.documents {
-        let is_constraint = is_unity_constraint(doc.class_id)
-            || (doc.class_id == 114 && is_vrc_constraint(&doc.body));
-        if !is_constraint {
-            continue;
-        }
-        count += 1;
-
-        let go = field_i64(&doc.body["m_GameObject"], "fileID").unwrap_or(0);
-        on_gameobject.insert(doc.file_id, go);
-
-        // Source GameObjects: Unity built-ins use `m_Sources[].sourceTransform` (a Transform ref,
-        // resolved to its GameObject); VRChat constraints use `Sources[].SourceTransform`.
-        let mut src_gos = Vec::new();
-        for key in ["m_Sources", "Sources"] {
-            let Some(list) = doc.body[key].as_vec() else {
-                continue;
-            };
-            for entry in list {
-                for tkey in ["sourceTransform", "SourceTransform"] {
-                    let Some(tid) = field_i64(&entry[tkey], "fileID") else {
-                        continue;
-                    };
-                    if tid == 0 {
-                        // An empty/unfilled source slot — Unity serializes one per declared source
-                        // even before it's wired. Treat as no edge, not as a resolution failure.
-                        unresolved_source = true;
-                        continue;
-                    }
-                    match hierarchy.gameobject_of_transform(tid) {
-                        Some(src_go) => src_gos.push(src_go),
-                        None => unresolved_source = true, // points outside this file.
-                    }
-                }
-            }
-        }
-        sources.insert(doc.file_id, src_gos);
-    }
-
-    if count == 0 {
-        return Constraints {
-            count: 0,
-            depth: Some(0),
-        };
-    }
-
-    // Constraints attached to each GameObject, so a source GO maps to the constraints feeding it.
-    let mut constraints_on_go: HashMap<i64, Vec<i64>> = HashMap::new();
-    for (&cid, &go) in &on_gameobject {
-        constraints_on_go.entry(go).or_default().push(cid);
-    }
-
-    // Depth = longest path following constraint -> source GO's constraints. Computed with memoized
-    // DFS over the (small) constraint graph, guarding against cycles.
-    let depth = if !unresolved_source {
-        let mut memo: HashMap<i64, u64> = HashMap::new();
-        let mut on_stack: HashSet<i64> = HashSet::new();
-        let max = sources
-            .keys()
-            .map(|&cid| chain_depth(cid, &sources, &constraints_on_go, &mut memo, &mut on_stack))
-            .max()
-            .unwrap_or(1);
-        Some(max)
-    } else {
-        // A source slot couldn't be resolved (empty or stripped): the chain is incomplete, so we
-        // can't report a trustworthy depth — count only.
-        None
-    };
-
-    Constraints { count, depth }
-}
-
-/// Length (in constraints) of the longest chain starting at constraint `cid` and following its
-/// sources to other constraints. A standalone constraint has depth 1. Memoized; cycle-safe.
-fn chain_depth(
-    cid: i64,
-    sources: &HashMap<i64, Vec<i64>>,
-    constraints_on_go: &HashMap<i64, Vec<i64>>,
-    memo: &mut HashMap<i64, u64>,
-    on_stack: &mut HashSet<i64>,
-) -> u64 {
-    if let Some(&d) = memo.get(&cid) {
-        return d;
-    }
-    if !on_stack.insert(cid) {
-        return 1; // cycle: count this node once and stop.
-    }
-
-    let mut best = 1u64;
-    if let Some(src_gos) = sources.get(&cid) {
-        for src_go in src_gos {
-            if let Some(feeders) = constraints_on_go.get(src_go) {
-                for &feeder in feeders {
-                    if feeder == cid {
-                        continue;
-                    }
-                    let d = 1 + chain_depth(feeder, sources, constraints_on_go, memo, on_stack);
-                    best = best.max(d);
-                }
-            }
-        }
-    }
-
-    on_stack.remove(&cid);
-    memo.insert(cid, best);
-    best
+    init.as_hash()?;
+    // Unity's own default is 1000.
+    Some(field_i64(init, "maxNumParticles").unwrap_or(1000).max(0) as u64)
 }
 
 /// The texture-memory side of an avatar (PC + Android), resolved through its materials' textures.
@@ -770,7 +420,7 @@ fn resolve_texture_memory(
     // Distinct textures across those materials.
     let mut texture_guids: HashSet<String> = HashSet::new();
     for mat_guid in &material_guids {
-        for tex in material_textures(mat_guid, guids, &mut resolver.materials) {
+        for tex in resolver.material_textures(mat_guid, guids) {
             texture_guids.insert(tex.clone());
         }
     }
@@ -779,7 +429,7 @@ fn resolve_texture_memory(
     let mut android_bytes = 0u64;
     let mut unresolved = 0usize;
     for tex_guid in &texture_guids {
-        match texture_bytes(tex_guid, guids, &mut resolver.textures) {
+        match resolver.texture_bytes(tex_guid, guids) {
             Some((pc, android)) => {
                 pc_bytes += pc;
                 android_bytes += android;
@@ -793,24 +443,6 @@ fn resolve_texture_memory(
         android_bytes,
         unresolved,
     }
-}
-
-/// The texture GUIDs a material (by guid) references, via its `m_SavedProperties.m_TexEnvs`.
-fn material_textures<'a>(
-    mat_guid: &str,
-    guids: &GuidIndex,
-    cache: &'a mut MaterialCache,
-) -> &'a [String] {
-    if !cache.contains_key(mat_guid) {
-        let textures = guids
-            .get(mat_guid)
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| UnityFile::parse(&text).ok())
-            .map(|file| texture_guids_of_material(&file))
-            .unwrap_or_default();
-        cache.insert(mat_guid.to_string(), textures);
-    }
-    &cache[mat_guid]
 }
 
 /// Extract every assigned texture's guid from a parsed `.mat` file's `m_TexEnvs`.
@@ -840,27 +472,6 @@ fn texture_guids_of_material(file: &UnityFile) -> Vec<String> {
     out
 }
 
-/// Estimated `(PC, Android)` VRAM (bytes) for a texture by guid, computed once and cached.
-fn texture_bytes(
-    tex_guid: &str,
-    guids: &GuidIndex,
-    cache: &mut TextureCache,
-) -> Option<(u64, u64)> {
-    if let Some(cached) = cache.get(tex_guid) {
-        return *cached;
-    }
-    let bytes = guids.get(tex_guid).and_then(|image_path| {
-        // The import settings live in the sibling `<image>.meta`; default settings if it's absent.
-        let meta_text = std::fs::read_to_string(meta_path(image_path)).unwrap_or_default();
-        // Both platforms share the same image read; differ only in compression format.
-        let pc = estimate_bytes(image_path, &meta_text, Platform::Pc)?;
-        let android = estimate_bytes(image_path, &meta_text, Platform::Android)?;
-        Some((pc, android))
-    });
-    cache.insert(tex_guid.to_string(), bytes);
-    bytes
-}
-
 /// Component tallies for one avatar.
 #[derive(Default)]
 struct Counts {
@@ -879,11 +490,19 @@ struct Counts {
     physbones: u64,
     physbone_colliders: u64,
     contacts: u64,
+    raycasts: u64,
+    /// Nested prefab/model instances, whose content isn't in the file.
+    nested_instances: usize,
+    /// Objects skipped because their YAML didn't parse.
+    unparsed_objects: usize,
 }
 
 impl Counts {
     fn of(file: &UnityFile) -> Self {
-        let mut c = Counts::default();
+        let mut c = Counts {
+            nested_instances: nested_instance_count(file),
+            ..Counts::default()
+        };
         for doc in &file.documents {
             // Stable Unity class ids (https://docs.unity3d.com/Manual/ClassIDReference.html).
             match doc.class_id {
@@ -895,13 +514,22 @@ impl Counts {
                     c.basic_meshes += 1; // MeshRenderer
                     c.material_slots += materials_len(&doc.body);
                 }
-                198 => c.particle_systems += 1, // ParticleSystem
-                108 => c.lights += 1,           // Light
-                82 => c.audio_sources += 1,     // AudioSource
-                96 => c.trail_renderers += 1,   // TrailRenderer
-                120 => c.line_renderers += 1,   // LineRenderer
-                183 => c.cloths += 1,           // Cloth
-                54 => c.rigidbodies += 1,       // Rigidbody
+                198 => {
+                    c.particle_systems += 1; // ParticleSystem
+                    // VRChat's definition: "Particle Systems will use one material slot, Particle
+                    // System with trails use two, and Line Renderers use one". It is silent on
+                    // trail renderers, so those aren't counted.
+                    c.material_slots += 1 + u64::from(module_enabled(&doc.body["TrailModule"]));
+                }
+                108 => c.lights += 1,         // Light
+                82 => c.audio_sources += 1,   // AudioSource
+                96 => c.trail_renderers += 1, // TrailRenderer
+                120 => {
+                    c.line_renderers += 1; // LineRenderer
+                    c.material_slots += 1;
+                }
+                183 => c.cloths += 1,     // Cloth
+                54 => c.rigidbodies += 1, // Rigidbody
                 // BoxCollider / MeshCollider / SphereCollider / CapsuleCollider.
                 65 | 64 | 135 | 136 => c.physics_colliders += 1,
                 95 => c.animators += 1, // Animator
@@ -914,12 +542,13 @@ impl Counts {
 
     /// Recognize a VRChat dynamics `MonoBehaviour` by its distinctive serialized fields.
     fn classify_dynamics(&mut self, body: &Yaml) {
-        if !body["collisionTags"].is_badvalue() {
-            self.contacts += 1;
-        } else if !body["bonesAsSpheres"].is_badvalue() || !body["insideBounds"].is_badvalue() {
-            self.physbone_colliders += 1;
-        } else if !body["endpointPosition"].is_badvalue() || !body["multiChildType"].is_badvalue() {
-            self.physbones += 1;
+        match VrcComponent::of(body) {
+            Some(VrcComponent::Contact) => self.contacts += 1,
+            Some(VrcComponent::PhysBoneCollider) => self.physbone_colliders += 1,
+            Some(VrcComponent::PhysBone) => self.physbones += 1,
+            Some(VrcComponent::Raycast) => self.raycasts += 1,
+            // Constraints are tallied by `resolve_constraints`.
+            Some(VrcComponent::LocalOnlyReceiver | VrcComponent::Constraint) | None => {}
         }
     }
 
@@ -957,11 +586,16 @@ impl Counts {
                 Metric::MeshParticlePolygons,
                 particles.mesh_particle_triangles,
             ),
-            MetricStat::new(Metric::ParticleTrailsEnabled, particles.trail_systems),
+            // These two are booleans: does *any* system have the module enabled?
+            MetricStat::new(
+                Metric::ParticleTrailsEnabled,
+                particles.trail_systems.min(1),
+            ),
             MetricStat::new(
                 Metric::ParticleCollisionEnabled,
-                particles.collision_systems,
+                particles.collision_systems.min(1),
             ),
+            MetricStat::new(Metric::Raycasts, self.raycasts),
             MetricStat::new(Metric::Constraints, constraints.count),
             MetricStat::new(Metric::Lights, self.lights),
             MetricStat::new(Metric::AudioSources, self.audio_sources),
@@ -977,10 +611,25 @@ impl Counts {
             stats.push(MetricStat::new(Metric::ConstraintDepth, depth));
         }
 
-        let mut not_evaluated: Vec<String> = PROJECT_NOT_EVALUATED
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let mut not_evaluated: Vec<String> = Vec::new();
+        // First, because it undermines every metric rather than one.
+        if self.nested_instances > 0 {
+            not_evaluated.push(format!(
+                "Contents of {} nested prefab/model instance(s) (not expanded: their meshes, materials, bones, and components are not counted, so the real rank may be worse)",
+                self.nested_instances
+            ));
+        }
+        if self.unparsed_objects > 0 {
+            not_evaluated.push(format!(
+                "{} object(s) with unparseable YAML (not counted)",
+                self.unparsed_objects
+            ));
+        }
+        not_evaluated.extend(PROJECT_NOT_EVALUATED.iter().map(|s| s.to_string()));
+        // Without a Cloth component the vertex count is a known 0.
+        if self.cloths > 0 {
+            not_evaluated.push("Total Cloth Vertices".to_string());
+        }
         // Triangles is a lower bound when some meshes didn't resolve to a readable FBX; say so.
         if geometry.unresolved_meshes > 0 {
             not_evaluated.push(format!(
@@ -995,17 +644,17 @@ impl Counts {
                 texture_memory.unresolved
             ));
         }
-        // PhysBone transform/collision counts are a lower bound when a root didn't resolve.
+        // PhysBone transform/collision counts are a lower bound when a chain leaves the file.
         if dynamics.unresolved > 0 {
             not_evaluated.push(format!(
-                "PhysBone transforms of {} component(s) (unresolved root transform)",
+                "PhysBone transforms of {} component(s) (root or child bones not in this file)",
                 dynamics.unresolved
             ));
         }
         // Total particles is a lower bound when some systems' modules couldn't be parsed.
         if particles.unparsed > 0 {
             not_evaluated.push(format!(
-                "Total Particles of {} system(s) (unparseable particle module)",
+                "Total Particles of {} system(s) (unreadable particle module)",
                 particles.unparsed
             ));
         }
@@ -1101,7 +750,7 @@ MonoBehaviour:
     fn report() -> PerfReport {
         let file = UnityFile::parse(AVATAR).unwrap();
         assert!(
-            avatar_label(&file).is_some(),
+            !avatars_in(&file).is_empty(),
             "should detect the descriptor"
         );
         // No mesh/material guids in this fixture, so geometry and textures resolve to zero.
@@ -1116,7 +765,8 @@ MonoBehaviour:
         };
         let bones = bone_count(&file);
         let dynamics = resolve_physbone_dynamics(&file);
-        let particles = resolve_particles(&file, &GuidIndex::new(), &mut TriangleCache::new());
+        let particles =
+            resolve_particles(&file, &GuidIndex::new(), &mut Resolver::new(&DiskSource));
         let constraints = resolve_constraints(&file);
         Counts::of(&file).into_report(
             "Avatar.prefab (Avatar)".into(),
@@ -1139,8 +789,8 @@ MonoBehaviour:
         assert_eq!(value(&r, "Skinned Meshes"), 2);
         assert_eq!(
             value(&r, "Material Slots"),
-            5,
-            "3 + 2 across the two renderers"
+            6,
+            "3 + 2 across the two renderers, + 1 for the particle system"
         );
         assert_eq!(value(&r, "Particle Systems"), 1);
         assert_eq!(value(&r, "Lights"), 1);
@@ -1273,12 +923,11 @@ MonoBehaviour:
     fn file_without_descriptor_is_not_an_avatar() {
         let plain = "--- !u!137 &2\nSkinnedMeshRenderer:\n  m_Materials: []\n";
         let file = UnityFile::parse(plain).unwrap();
-        assert!(avatar_label(&file).is_none());
+        assert!(avatars_in(&file).is_empty());
     }
 
-    // Two particle systems: one rate-limited (10/s × 3s = 30, under its 1000 cap → 30), one
-    // cap-limited (50/s × 100s = 5000, capped at its 200 maxNumParticles → 200), plus a third
-    // system missing InitialModule (unparseable → flagged, contributes 0). Total = 230.
+    // Two particle systems capped at 1000 and 200 — the first would only ever keep 30 alive, which
+    // VRChat ignores — plus a third missing InitialModule (flagged, contributes 0). Total = 1200.
     const PARTICLES: &str = "\
 --- !u!198 &1
 ParticleSystem:
@@ -1310,47 +959,27 @@ ParticleSystem:
     /// Resolve particles with no project context (empty guid index + fresh cache) — used by the
     /// tests that exercise only the live-particle estimate and the flag tallies.
     fn particles_of(file: &UnityFile) -> Particles {
-        resolve_particles(file, &GuidIndex::new(), &mut TriangleCache::new())
+        resolve_particles(file, &GuidIndex::new(), &mut Resolver::new(&DiskSource))
     }
 
     #[test]
-    fn total_particles_uses_min_of_cap_and_rate_times_lifetime() {
+    fn total_particles_sums_max_particles() {
         let file = UnityFile::parse(PARTICLES).unwrap();
         let p = particles_of(&file);
-        assert_eq!(p.total, 230, "30 (rate-limited) + 200 (cap-limited)");
+        assert_eq!(p.total, 1200);
         assert_eq!(p.unparsed, 1, "the system with no InitialModule is flagged");
     }
 
     #[test]
-    fn particle_rate_sums_over_time_and_distance() {
-        // 4/s over-time + 6/s over-distance = 10/s × 2s = 20, under the cap.
-        let yaml = "\
---- !u!198 &1
-ParticleSystem:
-  InitialModule:
-    maxNumParticles: 1000
-    startLifetime:
-      scalar: 2
-  EmissionModule:
-    rateOverTime:
-      scalar: 4
-    rateOverDistance:
-      scalar: 6
-";
-        let file = UnityFile::parse(yaml).unwrap();
-        assert_eq!(particles_of(&file).total, 20);
-    }
-
-    #[test]
     fn mesh_particle_polygons_weight_triangles_by_particle_count() {
-        // A system on GO 100 emitting 20 live particles, paired with a mesh-mode renderer whose
-        // mesh resolves (via the guid index) to an FBX cached at 12 triangles. Cost = 12 × 20 = 240.
+        // A system on GO 100 capped at 50 particles, paired with a mesh-mode renderer whose mesh
+        // resolves (via the guid index) to an FBX cached at 12 triangles. Cost = 12 × 50 = 600.
         let yaml = "\
 --- !u!198 &1
 ParticleSystem:
   m_GameObject: {fileID: 100}
   InitialModule:
-    maxNumParticles: 1000
+    maxNumParticles: 50
     startLifetime:
       scalar: 2
   EmissionModule:
@@ -1367,15 +996,12 @@ ParticleSystemRenderer:
         let fbx = PathBuf::from("/Assets/particle.fbx");
         let mut guids = GuidIndex::new();
         guids.insert("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(), fbx.clone());
-        let mut cache = TriangleCache::new();
-        cache.insert(fbx, Some(12));
+        let mut resolver = Resolver::new(&DiskSource);
+        resolver.triangles.insert(fbx, Some(12));
 
-        let p = resolve_particles(&file, &guids, &mut cache);
-        assert_eq!(p.total, 20, "10/s × 2s, under the cap");
-        assert_eq!(
-            p.mesh_particle_triangles, 240,
-            "12 triangles × 20 live particles"
-        );
+        let p = resolve_particles(&file, &guids, &mut resolver);
+        assert_eq!(p.total, 50);
+        assert_eq!(p.mesh_particle_triangles, 600);
         assert_eq!(p.unresolved_mesh_particles, 0);
     }
 
@@ -1490,19 +1116,19 @@ Transform:
 --- !u!4 &12
 Transform:
   m_GameObject: {fileID: 1002}
---- !u!324 &20
+--- !u!1773428102 &20
 ParentConstraint:
   m_GameObject: {fileID: 1000}
   m_Sources:
   - sourceTransform: {fileID: 11}
     weight: 1
---- !u!324 &21
+--- !u!1773428102 &21
 ParentConstraint:
   m_GameObject: {fileID: 1001}
   m_Sources:
   - sourceTransform: {fileID: 12}
     weight: 1
---- !u!324 &22
+--- !u!1773428102 &22
 ParentConstraint:
   m_GameObject: {fileID: 1002}
   m_Sources: []
@@ -1518,13 +1144,13 @@ ParentConstraint:
 
     #[test]
     fn vrc_constraint_recognized_structurally() {
-        // A VRChat constraint MonoBehaviour (no class id 320-325) keyed off Sources + TargetTransform.
+        // A VRChat constraint MonoBehaviour, keyed off Sources + TargetTransform.
         let yaml = "\
 --- !u!114 &30
 MonoBehaviour:
   m_GameObject: {fileID: 1000}
   TargetTransform: {fileID: 0}
-  Sources: []
+  Sources: {totalLength: 0, overflowList: []}
 ";
         let file = UnityFile::parse(yaml).unwrap();
         let c = resolve_constraints(&file);
@@ -1537,7 +1163,7 @@ MonoBehaviour:
     fn constraint_with_no_source_refs_reports_count_only() {
         // A standalone constraint whose source is the empty/zero ref: depth unresolved.
         let yaml = "\
---- !u!320 &40
+--- !u!1818360608 &40
 PositionConstraint:
   m_GameObject: {fileID: 1000}
   m_Sources:
@@ -1561,7 +1187,7 @@ MonoBehaviour:
   baseAnimationLayers:
   - type: 4
     isDefault: 0
---- !u!320 &40
+--- !u!1818360608 &40
 PositionConstraint:
   m_GameObject: {fileID: 1000}
   m_Sources:
@@ -1579,7 +1205,8 @@ PositionConstraint:
             unresolved: 0,
         };
         let dynamics = resolve_physbone_dynamics(&file);
-        let particles = resolve_particles(&file, &GuidIndex::new(), &mut TriangleCache::new());
+        let particles =
+            resolve_particles(&file, &GuidIndex::new(), &mut Resolver::new(&DiskSource));
         let constraints = resolve_constraints(&file);
         let r = Counts::of(&file).into_report(
             "A.prefab (Avatar)".into(),

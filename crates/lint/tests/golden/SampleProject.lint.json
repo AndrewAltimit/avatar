@@ -52,6 +52,13 @@
       "hint": "Assign a parameter (or point it at a sub-menu), or remove the control.",
       "message": "Menu control 'DeadControl' drives nothing (no parameter, sub-parameters, or sub-menu)",
       "severity": "Warn"
+    },
+    {
+      "code": "VRC023",
+      "file": "Assets/Avatar/Expressions/Menu.asset",
+      "hint": "Assign an Expressions Menu asset to the control, or remove it.",
+      "message": "Sub-menu control 'More' points at a sub-menu missing from the project (guid deadbeefdeadbeefdeadbeefdeadbeef)",
+      "severity": "Warn"
     }
   ],
   "menu_assets": 1,

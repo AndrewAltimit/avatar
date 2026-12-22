@@ -17,11 +17,19 @@ response per line to stdout until stdin reaches EOF. **All diagnostics go to std
 protocol channel. Configure it in an MCP host as a stdio server with command `avatar` and args
 `["mcp", "serve"]`.
 
-## Handshake
+## Protocol versions
 
-Standard MCP: `initialize` → (`notifications/initialized`) → `tools/list` → `tools/call`. The server
-echoes the client's requested `protocolVersion` (default `2024-11-05`), advertises a `tools`
-capability, and answers `ping` with an empty result.
+The server implements MCP revision
+[**2026-07-28**](https://modelcontextprotocol.io/specification/2026-07-28), which has no handshake:
+every request carries `io.modelcontextprotocol/protocolVersion` and `…/clientCapabilities` in
+`params._meta`. A request for any other version gets error `-32022` naming the supported one, and
+`server/discover` reports versions, capabilities, and identity up front.
+
+Clients that open with the older `initialize` handshake are served too, for the rest of that
+connection. The server agrees to `2025-11-25`, `2025-06-18`, `2025-03-26`, or `2024-11-05`, and
+answers any other request with `2025-11-25` for the client to accept or decline. `ping` exists only
+for these clients, and JSON-RPC batches only under `2025-03-26` (elsewhere an array is error
+`-32600`). `subscriptions/listen` is not implemented; the tool list never changes.
 
 ## Tools
 
@@ -33,7 +41,7 @@ emits; the generation tools (`avatar_gen_*`) return the generated YAML (and `.me
 | Tool | Input | Returns |
 |------|-------|---------|
 | `avatar_describe` | `path` (FBX **or** project) | Consolidated `DescribeReport` — best first call |
-| `avatar_lint` | `path` (project) | `LintReport` (VRC001–VRC062 diagnostics) |
+| `avatar_lint` | `path` (project) | `LintReport` (VRC001–VRC064 diagnostics) |
 | `avatar_stats` | `path` (FBX **or** project) | `PerfReport` (FBX) or `PerfReport[]` (project avatars) |
 | `avatar_armature_check` | `path` (FBX) | `ArmatureReport` (humanoid-bone mapping + flags) |
 | `avatar_fbx_inspect` | `path` (FBX) | `InspectSummary` (structure counts + unit/orientation flags) |
@@ -60,8 +68,10 @@ flags exactly. Actual disk writes stay on the explicit CLI behind the `WriteGuar
 
 ## Errors are two-layered
 
-- A **protocol** error (malformed JSON, unknown method) comes back as a JSON-RPC `error` object.
-- A **tool** failure (a bad path, a parse error, an unknown tool name) comes back as a *successful*
+- A **protocol** error (malformed JSON or UTF-8, unknown method, unknown tool) comes back as a
+  JSON-RPC `error` object, and the connection goes on.
+- A **tool** failure (a bad path, a parse error, or arguments that are missing, mistyped, or not in
+  the tool's schema) comes back as a *successful*
   `tools/call` result with `isError: true` and the error text as content — because that text is for
   the model to read and act on. Handlers attach actionable context up front (e.g. `path does not
   exist: … — paths are resolved relative to the server's working directory`; `expected a single FBX

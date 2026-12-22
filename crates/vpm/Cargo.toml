@@ -9,6 +9,7 @@ name = "avatar_vpm"
 path = "src/lib.rs"
 
 [dependencies]
+avatar-unity-yaml = { path = "../unity-yaml" }
 anyhow.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true

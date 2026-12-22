@@ -72,7 +72,7 @@ pub(crate) fn extract_meshes(tree: &Tree, scene: &FbxScene) -> Result<Vec<RawMes
 }
 
 /// Map every object id under `Objects` to its tree node, so we can read array payloads by id.
-fn object_node_index(root: &NodeHandle) -> HashMap<i64, NodeId> {
+pub(crate) fn object_node_index(root: &NodeHandle) -> HashMap<i64, NodeId> {
     let mut map = HashMap::new();
     if let Some(objects) = child_named(root, "Objects") {
         for n in objects.children() {
@@ -85,9 +85,9 @@ fn object_node_index(root: &NodeHandle) -> HashMap<i64, NodeId> {
 }
 
 /// Result of triangulating one geometry: emitted vertices plus the index maps a skinner needs.
-struct Triangulated {
+pub(crate) struct Triangulated {
     positions: Vec<[f32; 3]>,
-    indices: Vec<u32>,
+    pub(crate) indices: Vec<u32>,
     /// Source control-point index per emitted vertex (for attaching skin weights).
     control_point_of_vertex: Vec<u32>,
     /// Source polygon-vertex position (index into `PolygonVertexIndex`) per emitted vertex —
@@ -102,7 +102,7 @@ struct Triangulated {
 /// polygon ends at a negative entry whose true index is `!raw` (one's-complement). Emits an
 /// un-indexed triangle soup (every triangle vertex is a distinct emitted vertex) — simple, and it
 /// makes per-polygon-vertex normals/UVs map 1:1.
-fn triangulate(vertices: &[f64], pvi: &[i32]) -> Triangulated {
+pub(crate) fn triangulate(vertices: &[f64], pvi: &[i32]) -> Triangulated {
     let mut positions = Vec::new();
     let mut indices = Vec::new();
     let mut cp_of_vertex = Vec::new();
@@ -462,12 +462,12 @@ fn node_binary(node: &NodeHandle, name: &str) -> Option<Vec<u8>> {
 
 // --- small array/string readers over fbxcel nodes ---------------------------------------------
 
-fn first_attr<'a>(node: &'a NodeHandle, name: &str) -> Option<&'a AttributeValue> {
+pub(crate) fn first_attr<'a>(node: &'a NodeHandle, name: &str) -> Option<&'a AttributeValue> {
     child_named(node, name)?.attributes().first()
 }
 
 /// Read a named child node's first attribute as an `f64` array (upcasting an `f32` array).
-fn node_f64_array(node: &NodeHandle, name: &str) -> Option<Vec<f64>> {
+pub(crate) fn node_f64_array(node: &NodeHandle, name: &str) -> Option<Vec<f64>> {
     match first_attr(node, name)? {
         AttributeValue::ArrF64(a) => Some(a.clone()),
         AttributeValue::ArrF32(a) => Some(a.iter().map(|&x| x as f64).collect()),

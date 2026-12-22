@@ -1384,9 +1384,13 @@ a.card[href*="github.com"]::after {
   vertical-align: baseline;
 }
 .rank-excellent { background: var(--ok-soft);     color: var(--ok);     border-color: var(--ok); }
-.rank-good      { background: var(--accent-soft); color: var(--accent); border-color: var(--accent); }
+.rank-good      { background: var(--info-soft);   color: var(--info);   border-color: var(--info); }
 .rank-medium    { background: var(--warn-soft);   color: var(--warn);   border-color: var(--warn); }
-.rank-poor      { background: var(--warn-soft);   color: var(--warn);   border-color: var(--warn); opacity: 0.9; }
+.rank-poor      {
+  /* Between Medium's --warn and Very Poor's --error. */
+  --poor: color-mix(in srgb, var(--warn) 45%, var(--error));
+  background: color-mix(in srgb, var(--warn-soft) 45%, var(--error-soft)); color: var(--poor); border-color: var(--poor);
+}
 .rank-verypoor  { background: var(--error-soft);  color: var(--error);  border-color: var(--error); }
 .rank-na        { background: var(--bg-card);     color: var(--text-dim); border-color: var(--border); }
 
@@ -1395,3 +1399,7 @@ a.card[href*="github.com"]::after {
 .an-details summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
 .an-details p code { word-break: break-word; }
 .an-fineprint { color: var(--text-dim); font-size: 0.82rem; }
+
+/* A table row reached by link (e.g. a lint rule opened from a report). */
+tr:target > td { background: var(--accent-soft); }
+tr[id] { scroll-margin-top: 4rem; }

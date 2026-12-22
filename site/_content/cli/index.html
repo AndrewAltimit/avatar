@@ -61,10 +61,10 @@ avatar stats path/to/UnityProject --json</code></div>
   <table>
     <thead><tr><th>Command</th><th>What it does</th></tr></thead>
     <tbody>
-      <tr><td><code>avatar lint &lt;UnityProject&gt;</code></td><td>SDK3 compliance report (<code>VRC001</code>&ndash;<code>VRC062</code>: params, menus, descriptor refs, visemes incl. the source-FBX cross-check, animator + clip contents, PhysBones, Quest/hygiene); exits non-zero on errors.</td></tr>
+      <tr><td><code>avatar lint &lt;UnityProject | .unitypackage&gt;</code></td><td>SDK3 compliance report (<code>VRC001</code>&ndash;<code>VRC064</code>: params, menus, descriptor refs, visemes incl. the source-FBX cross-check, animator + clip contents, PhysBones, Quest/hygiene); exits non-zero on errors.</td></tr>
       <tr><td><code>avatar lint &lt;UnityProject&gt; --deny-warnings</code></td><td>Also fail on warnings &mdash; gate CI directly.</td></tr>
       <tr><td><code>avatar stats &lt;model.fbx&gt;</code></td><td>Performance rank from geometry (triangles/meshes/material slots/bones).</td></tr>
-      <tr><td><code>avatar stats &lt;UnityProject&gt;</code></td><td>Performance rank from per-avatar components (PhysBones/colliders/contacts/particles/constraints, texture VRAM for PC + Android).</td></tr>
+      <tr><td><code>avatar stats &lt;UnityProject | .unitypackage&gt;</code></td><td>Performance rank from per-avatar components (PhysBones/colliders/contacts/particles/constraints, texture VRAM for PC + Android).</td></tr>
     </tbody>
   </table>
   <p>Rule codes: <code>docs/reference/sdk3-lint-rules.md</code>. Metrics: <code>docs/reference/performance-stats.md</code>.</p>
@@ -83,6 +83,7 @@ avatar asset set Parameters.asset --path m_Name --value Params2 -o Parameters.as
       <tr><td><code>avatar anim-gen params / menu …</code></td><td>Emit <code>VRCExpressionParameters</code> / <code>VRCExpressionsMenu</code> assets from the command line.</td></tr>
       <tr><td><code>avatar anim-gen puppet …</code></td><td>Graft a radial-puppet dial into an <em>existing</em> avatar: splice a gated blend-tree layer into its FX controller and append the float param + menu control, by span-splice.</td></tr>
       <tr><td><code>avatar toggle --name Hat --toggle Armature/Head/Hat -o HatBundle/</code></td><td>The composite: a full ten-file toggle bundle &mdash; On/Off clips, two-state FX controller, params, menu, and guid-pinning <code>.meta</code>s.</td></tr>
+      <tr><td><code>avatar asset list &lt;file&gt;</code><br><code>avatar asset get &lt;file&gt; --path m_Name</code></td><td>Look before editing: a file's documents, or the value at a path.</td></tr>
       <tr><td><code>avatar asset set &lt;file&gt; --path m_Name --value X</code></td><td>Surgically edit an existing Unity asset (scalars, reference re-targets, structural edits) by span-splicing raw text &mdash; fileIDs/refs/formatting preserved.</td></tr>
     </tbody>
   </table>

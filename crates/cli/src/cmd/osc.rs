@@ -49,8 +49,9 @@ pub struct OscTarget {
 pub struct OscSendArgs {
     /// Parameter name (without the `/avatar/parameters/` prefix).
     name: String,
-    /// Value: `true`/`false` (bool), an integer (int), or anything else parses as float.
-    /// Override the auto-detected type with `--type`.
+    /// Value: an integer (int), `true`/`false` (bool), or anything else parses as float.
+    /// Override the auto-detected type with `--type`, e.g. `1 --type bool`.
+    #[arg(allow_hyphen_values = true)]
     value: String,
     /// Force the OSC value type instead of auto-detecting from `value`.
     #[arg(long = "type", value_enum)]
@@ -71,6 +72,7 @@ pub struct OscInputArgs {
     /// Input name — a VRChat axis (e.g. `Vertical`) or button (e.g. `Jump`).
     name: String,
     /// Axis value (`-1..1`) or button state (`true`/`false`), matching the input's kind.
+    #[arg(allow_hyphen_values = true)]
     value: String,
     #[command(flatten)]
     target: OscTarget,
@@ -96,7 +98,7 @@ pub struct OscCaptureArgs {
     #[arg(long, default_value_t = 60)]
     seconds: u64,
     /// Also append every raw event as JSON lines here (written as it arrives, so a cut-short
-    /// session still keeps its data).
+    /// session still keeps its data). An existing log is continued, timestamps included.
     #[arg(short, long)]
     output: Option<std::path::PathBuf>,
     /// Don't echo each update live (the summary still prints).
@@ -112,7 +114,6 @@ pub struct OscCaptureArgs {
 }
 
 pub fn capture(args: &OscCaptureArgs) -> Result<()> {
-    use std::io::Write as _;
     // Bind the requested port; if it's taken (another OSC app), fall back to an ephemeral port —
     // with OSCQuery advertisement the actual number no longer matters.
     let target = ("127.0.0.1", avatar_osc::VRCHAT_RECV_PORT);
@@ -150,21 +151,20 @@ pub fn capture(args: &OscCaptureArgs) -> Result<()> {
         }
     };
     let mut sink = match &args.output {
-        Some(path) => Some(std::io::BufWriter::new(
-            std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?,
-        )),
+        Some(path) => Some(avatar_osc::capture::EventLog::append(path)?),
         None => None,
     };
     eprintln!(
-        "capturing VRChat parameters on {}:{} for {}s — sweep the touchpad and trigger now          (make sure OSC is enabled: Action Menu → Options → OSC)…",
+        "capturing VRChat parameters on {}:{} for {}s — sweep the touchpad and trigger now (make sure OSC is enabled: Action Menu → Options → OSC)…",
         args.host, args.port, args.seconds
     );
     let mut cap = avatar_osc::capture::Capture::new();
     let start = Instant::now();
-    let deadline = start + Duration::from_secs(args.seconds);
+    let deadline = deadline_in(args.seconds);
     let mut nagged = false;
     let mut vrchat_seen = false;
-    while Instant::now() < deadline {
+    // With nobody reading stdout, only a raw log gives the session a purpose.
+    while !passed(deadline) && (sink.is_some() || !crate::output::stdout_closed()) {
         if let Some(a) = &advertiser {
             for inst in a.vrchat_announcements() {
                 if !vrchat_seen {
@@ -184,8 +184,7 @@ pub fn capture(args: &OscCaptureArgs) -> Result<()> {
         for update in client.poll()? {
             let e = cap.record(&update.name, update.value);
             if let Some(sink) = &mut sink {
-                serde_json::to_writer(&mut *sink, e)?;
-                sink.write_all(b"\n")?;
+                sink.write(e)?;
             }
             if !args.quiet {
                 println!("{:8.3}s {} = {:?}", e.t, e.name, update.value);
@@ -245,10 +244,18 @@ pub struct OscGesturesArgs {
     target: OscTarget,
 }
 
+/// The moment `seconds` from now, or `None` when that is too far away to represent (i.e. never).
+fn deadline_in(seconds: u64) -> Option<Instant> {
+    Instant::now().checked_add(Duration::from_secs(seconds))
+}
+
+fn passed(deadline: Option<Instant>) -> bool {
+    deadline.is_some_and(|d| Instant::now() >= d)
+}
+
 /// Bind a send-only client (ephemeral local port) aimed at a running VRChat.
 fn sender_client(target: &OscTarget) -> Result<ParamClient> {
-    ParamClient::new(("0.0.0.0", 0), (target.host.as_str(), target.port))
-        .context("opening OSC send socket")
+    ParamClient::sender((target.host.as_str(), target.port)).context("opening OSC send socket")
 }
 
 /// Send one avatar parameter to VRChat.
@@ -265,7 +272,8 @@ pub fn send(args: &OscSendArgs) -> Result<()> {
 }
 
 /// Resolve a textual value to a [`ParamValue`], honoring an explicit `--type` or auto-detecting
-/// `true`/`false` → bool, integer → int, else float.
+/// integer → int, `true`/`false` → bool, else float. Integers come first: `1` and `0` are also
+/// boolean spellings, but an untyped number means a number.
 fn parse_param_value(s: &str, forced: Option<OscValueType>) -> Result<ParamValue> {
     match forced {
         Some(OscValueType::Bool) => Ok(ParamValue::Bool(parse_bool(s)?)),
@@ -278,10 +286,10 @@ fn parse_param_value(s: &str, forced: Option<OscValueType>) -> Result<ParamValue
                 .with_context(|| format!("'{s}' is not a number"))?,
         )),
         None => {
-            if let Some(b) = parse_bool_opt(s) {
-                Ok(ParamValue::Bool(b))
-            } else if let Ok(i) = s.parse::<i32>() {
+            if let Ok(i) = s.parse::<i32>() {
                 Ok(ParamValue::Int(i))
+            } else if let Some(b) = parse_bool_opt(s) {
+                Ok(ParamValue::Bool(b))
             } else if let Ok(f) = s.parse::<f32>() {
                 Ok(ParamValue::Float(f))
             } else {
@@ -343,16 +351,12 @@ pub fn monitor(args: &OscMonitorArgs) -> Result<()> {
         ),
     }
 
-    let deadline = args
-        .seconds
-        .map(|s| Instant::now() + Duration::from_secs(s));
-    loop {
+    let deadline = args.seconds.and_then(deadline_in);
+    while !crate::output::stdout_closed() {
         for update in client.poll()? {
             println!("{} = {:?}", update.name, update.value);
         }
-        if let Some(d) = deadline
-            && Instant::now() >= d
-        {
+        if passed(deadline) {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));

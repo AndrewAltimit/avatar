@@ -5,13 +5,13 @@
 //! touchpad and trigger for a minute, read the table.
 //!
 //! Usage: `avatar-gesture-capture [seconds] [port]` (defaults: 60, 9001). Raw events are
-//! appended to `gesture-capture.jsonl` next to the executable.
+//! appended to `gesture-capture.jsonl` in the working directory (where the executable is, when
+//! double-clicked).
 
-use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 use avatar_osc::ParamClient;
-use avatar_osc::capture::{Capture, render_summary};
+use avatar_osc::capture::{Capture, EventLog, render_summary};
 use avatar_osc::oscquery::OscQueryAdvertiser;
 
 fn main() {
@@ -49,9 +49,13 @@ fn main() {
         }
     };
     let log_path = "gesture-capture.jsonl";
-    let mut sink = std::fs::File::create(log_path)
-        .ok()
-        .map(std::io::BufWriter::new);
+    let mut sink = match EventLog::append(std::path::Path::new(log_path)) {
+        Ok(log) => Some(log),
+        Err(e) => {
+            eprintln!("note: raw events will not be saved: {e:#}");
+            None
+        }
+    };
 
     println!("capturing VRChat parameters on 127.0.0.1:{listen_port} for {seconds}s…");
     println!("make sure OSC is enabled (Action Menu -> Options -> OSC) — toggling it off/on");
@@ -60,10 +64,11 @@ fn main() {
 
     let mut cap = Capture::new();
     let start = Instant::now();
-    let deadline = start + Duration::from_secs(seconds);
+    // `None`: too far away to represent, i.e. never.
+    let deadline = start.checked_add(Duration::from_secs(seconds));
     let mut nagged = false;
     let mut vrchat_seen = false;
-    while Instant::now() < deadline {
+    while deadline.is_none_or(|d| Instant::now() < d) {
         if let Some(a) = &_advertiser {
             for inst in a.vrchat_announcements() {
                 if !vrchat_seen {
@@ -82,8 +87,7 @@ fn main() {
                 for update in updates {
                     let e = cap.record(&update.name, update.value);
                     if let Some(sink) = &mut sink {
-                        let _ = serde_json::to_writer(&mut *sink, e);
-                        let _ = sink.write_all(b"\n");
+                        let _ = sink.write(e);
                     }
                     println!("{:8.3}s {} = {:?}", e.t, e.name, update.value);
                 }

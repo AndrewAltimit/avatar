@@ -12,6 +12,7 @@
 <section class="doc-section" id="protocol">
   <h2>The parameter protocol</h2>
   <div class="cli"><code>avatar osc send VRCEmote 3                      # /avatar/parameters/VRCEmote (int)
+avatar osc send Hat 1 --type bool                # untyped 1 is an int; --type forces bool/int/float
 avatar osc input Vertical 0.5                   # /input/Vertical, reset to 0 on exit
 avatar osc monitor                              # print every update VRChat broadcasts</code></div>
   <table>
@@ -46,7 +47,7 @@ avatar osc monitor                              # print every update VRChat broa
     and the range its <code>&hellip;Weight</code> float covered. A missing row or a weight range stuck at
     <code>0.000..0.000</code> localizes a gesture bug to the input/binding side in one session; healthy rows
     put the FX layer at fault. Raw events are appended as JSON lines as they arrive, so a cut-short session
-    keeps its data.
+    keeps its data; an existing log is continued, with timestamps carrying on from its last event.
   </p>
   <p>
     Both capture front-ends <strong>advertise themselves over OSCQuery</strong>

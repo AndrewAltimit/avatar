@@ -274,6 +274,8 @@ pub struct MigrationReport {
 
 /// Run the migration.
 pub fn migrate(opts: &MigrateOptions) -> Result<MigrationReport> {
+    // It names the generated folder and prefab, so it must not carry a path out of the project.
+    avatar_anim_gen::validate_bundle_name(&opts.avatar_name).context("the avatar name")?;
     let assets_root = opts.source_project.join("Assets");
     if !assets_root.is_dir() {
         bail!("{} has no Assets/ directory", opts.source_project.display());

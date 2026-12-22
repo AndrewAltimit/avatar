@@ -34,7 +34,7 @@ use serde::Serialize;
 
 mod project;
 mod texture;
-pub use project::analyze_project;
+pub use project::{analyze_project, analyze_project_in};
 
 /// One mebibyte, the unit VRChat's Texture Memory limits are quoted in.
 const MIB: u64 = 1024 * 1024;
@@ -151,6 +151,7 @@ pub enum Metric {
     AudioSources,
     TrailRenderers,
     LineRenderers,
+    Raycasts,
     Cloths,
     PhysicsColliders,
     PhysicsRigidbodies,
@@ -184,6 +185,7 @@ impl Metric {
             AudioSources => "Audio Sources",
             TrailRenderers => "Trail Renderers",
             LineRenderers => "Line Renderers",
+            Raycasts => "Raycasts",
             Cloths => "Cloths",
             PhysicsColliders => "Physics Colliders",
             PhysicsRigidbodies => "Physics Rigidbodies",
@@ -217,24 +219,19 @@ impl Metric {
             Contacts => (lim(8, 16, 24, 32), Some(lim(2, 4, 8, 16))),
             ParticleSystems => (lim(0, 4, 8, 16), Some(lim(0, 0, 0, 2))),
             TotalParticles => (lim(0, 300, 1_000, 2_500), Some(lim(0, 0, 0, 200))),
-            // Active polygons contributed by mesh-mode particle renderers (mesh triangles ×
-            // live-particle count). VRChat folds this into the particle budget; the exact per-tier
-            // bounds aren't published as a standalone table, so these mirror a triangle-style ramp.
-            // thresholds approximate — confirm against VRChat's published budget (PLAN risk 3: rules-as-data)
-            MeshParticlePolygons => (
-                lim(0, 2_000, 20_000, 50_000),
-                Some(lim(0, 0, 2_000, 20_000)),
-            ),
-            // Trail / collision sub-modules are flags: any system with one enabled costs a tier,
-            // ranked like Lights' `0/0/0/1` row.
-            ParticleTrailsEnabled => (lim(0, 0, 0, 1), Some(lim(0, 0, 0, 1))),
-            ParticleCollisionEnabled => (lim(0, 0, 0, 1), Some(lim(0, 0, 0, 1))),
+            // "Mesh Particle Active Polys" in VRChat's table.
+            MeshParticlePolygons => (lim(0, 1_000, 2_000, 5_000), Some(lim(0, 0, 0, 400))),
+            // Booleans (0/1). PC allows them from Medium (False/False/True/True), mobile only at
+            // Poor (False/False/False/True).
+            ParticleTrailsEnabled => (lim(0, 0, 1, 1), Some(lim(0, 0, 0, 1))),
+            ParticleCollisionEnabled => (lim(0, 0, 1, 1), Some(lim(0, 0, 0, 1))),
             Constraints => (lim(100, 250, 300, 350), Some(lim(30, 60, 120, 150))),
             ConstraintDepth => (lim(20, 50, 80, 100), Some(lim(5, 15, 35, 50))),
             Lights => (lim(0, 0, 0, 1), None),
             AudioSources => (lim(1, 4, 8, 8), None),
             TrailRenderers => (lim(1, 2, 4, 8), Some(lim(0, 0, 0, 1))),
             LineRenderers => (lim(1, 2, 4, 8), Some(lim(0, 0, 0, 1))),
+            Raycasts => (lim(1, 4, 8, 15), Some(lim(1, 2, 4, 8))),
             Cloths => (lim(0, 1, 1, 1), None),
             PhysicsColliders => (lim(0, 1, 8, 8), None),
             PhysicsRigidbodies => (lim(0, 1, 8, 8), None),
@@ -366,14 +363,19 @@ fn worst_measured(stats: &[MetricStat], platform: Platform) -> Rank {
 /// Rank-affecting metrics an FBX file cannot reveal (they live in the Unity project / components).
 const FBX_NOT_EVALUATED: &[&str] = &[
     "Texture Memory",
-    "PhysBone Components",
-    "PhysBone Colliders",
+    "Bounds Size",
+    "PhysBones",
     "Contacts",
     "Particle Systems",
+    "Trail/Line Renderers",
+    "Raycasts",
     "Lights",
     "Audio Sources",
+    "Cloths",
+    "Physics Colliders/Rigidbodies",
     "Constraints",
     "Animators",
+    "Face Tracking",
 ];
 
 /// Compute the geometry-side performance stats for an FBX file.
@@ -494,6 +496,30 @@ mod tests {
             Metric::Lights.limits(Platform::Android).is_none(),
             "Lights are not ranked on Android"
         );
+    }
+
+    /// Spot-check rows that were once wrong or approximated against VRChat's published table.
+    #[test]
+    fn particle_and_raycast_rows_match_the_published_table() {
+        let tiers = |m: Metric, p: Platform| {
+            let l = m.limits(p).unwrap();
+            [l.excellent, l.good, l.medium, l.poor]
+        };
+        use Metric::*;
+        assert_eq!(
+            tiers(MeshParticlePolygons, Platform::Pc),
+            [0, 1000, 2000, 5000]
+        );
+        assert_eq!(
+            tiers(MeshParticlePolygons, Platform::Android),
+            [0, 0, 0, 400]
+        );
+        for flag in [ParticleTrailsEnabled, ParticleCollisionEnabled] {
+            assert_eq!(flag.limits(Platform::Pc).unwrap().rank(1), Rank::Medium);
+            assert_eq!(flag.limits(Platform::Android).unwrap().rank(1), Rank::Poor);
+        }
+        assert_eq!(tiers(Raycasts, Platform::Pc), [1, 4, 8, 15]);
+        assert_eq!(tiers(Raycasts, Platform::Android), [1, 2, 4, 8]);
     }
 
     #[test]

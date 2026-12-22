@@ -93,6 +93,23 @@ def wrap_tables(body: str) -> str:
     return _TABLE_RE.sub(repl, body)
 
 
+_RULE_ROW_RE = re.compile(r"<tr>(?=<td><code>(VRC\d{3})</code></td>)")
+
+
+def anchor_rule_rows(body: str) -> str:
+    """Give each lint-rule table row an id (`#vrc036`) so a report can link straight to it."""
+    seen: set[str] = set()
+
+    def repl(m: re.Match) -> str:
+        rule = m.group(1).lower()
+        if rule in seen:
+            return m.group(0)
+        seen.add(rule)
+        return f'<tr id="{rule}">'
+
+    return _RULE_ROW_RE.sub(repl, body)
+
+
 _MD_CODE_RE = re.compile(r"<code>([^<>]+?\.md)</code>")
 
 
@@ -194,6 +211,7 @@ PAGES: list[tuple[str, str, str, str]] = [
     ("architecture.html","How it stacks", "architecture", "architecture.html"),
     ("quickstart.html",  "Quick start",   "quickstart",   "quickstart.html"),
     ("analyzer.html",    "Avatar inspector", "analyzer",  "analyzer.html"),
+    ("project.html",     "Project checker", "project",    "project.html"),
     # depth = 1
     ("crates/index.html","Crates",        "crates/index", "crates/index.html"),
     ("cli/index.html",   "CLI commands",  "cli/index",    "cli/index.html"),
@@ -338,7 +356,7 @@ def write_gitignore(generated: list[str]) -> None:
     # output (e.g. /index.html, /crates/index.html) never also matches a
     # same-named source fragment under _content/ (e.g. _content/crates/index.html).
     lines = header + sorted(f"/{p}" for p in generated) + [""]
-    (ROOT / ".gitignore").write_text("\n".join(lines))
+    (ROOT / ".gitignore").write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
 def main() -> int:
@@ -354,7 +372,7 @@ def main() -> int:
         if not src.exists():
             print(f"  skip {out_path:36s} (no content yet)")
             continue
-        body = src.read_text()
+        body = src.read_text(encoding="utf-8")
 
         extra_head = ""
         if body.startswith("<!--HEAD:"):
@@ -364,11 +382,12 @@ def main() -> int:
 
         body = autolink_md_refs(body, md_paths, md_by_basename)
         body = wrap_tables(body)
+        body = anchor_rule_rows(body)
 
         html = html_template(title, depth, active, body, extra_head)
         out = ROOT / out_path
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(html)
+        out.write_text(html, encoding="utf-8", newline="\n")
         written += 1
         generated.append(out_path)
         print(f"  wrote {out_path}")
@@ -378,7 +397,9 @@ def main() -> int:
         )
 
     (ROOT / "search-index.json").write_text(
-        json.dumps(search_index, ensure_ascii=False, separators=(",", ":"))
+        json.dumps(search_index, ensure_ascii=False, separators=(",", ":")),
+        encoding="utf-8",
+        newline="\n",
     )
     generated.append("search-index.json")
 

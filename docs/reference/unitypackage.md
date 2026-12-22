@@ -40,6 +40,20 @@ find the prefab or FBX inside a package before committing to a full `extract`. `
 keeps only paths containing the substring (case-insensitive), `--folders` includes folder entries
 (default: files only), `--json` emits the rows as a machine-readable report.
 
+## Checking without extracting
+
+`avatar lint`, `avatar stats` and `avatar describe` (and their MCP tools) take a `.unitypackage`
+directly and read it in memory:
+
+```sh
+avatar lint  avatar.unitypackage
+avatar stats avatar.unitypackage --json
+```
+
+A package carries no VPM manifest, so the missing-SDK warning (`VRC001`) is not raised. Packages the
+avatar relies on (the VRChat SDK's own clips, for a start) aren't in there either, so a reference to an
+asset the package doesn't contain is a note rather than a warning.
+
 ## Extracting — `avatar unitypackage extract -o <dir>`
 
 `extract` reconstructs a normal Unity project tree under the destination: each asset at
@@ -60,6 +74,12 @@ DLLs (e.g. `C:/Program Files/Unity/Hub/Editor/.../UnityEngine.UI.dll`). The extr
 absolute POSIX paths, Windows drive letters (`C:/…` — important on non-Windows hosts, where the std
 path parser treats `C:` as an ordinary segment), UNC roots, and `..` traversal; these are counted in
 `ExtractReport::skipped_unsafe` and not written.
+
+**Every entry is accounted for.** Two pathnames can be one file: `A.txt` and `a.txt` on Windows or
+macOS, or the same path under two GUIDs. The first entry (in GUID order) keeps the file, and the
+other is listed in `ExtractReport::collisions` instead of silently overwriting it. A name the
+filesystem refuses (`what?.txt` on Windows) is listed in `ExtractReport::failed` and extraction
+continues; the command then exits non-zero, because the tree is incomplete.
 
 ## The testbed — `avatar unitypackage testbed <avatar> <world>`
 
@@ -82,8 +102,8 @@ content-conflicting GUIDs (platform-recompressed textures/materials and serializ
 
 ## Notes
 
-- SDK2 avatars surface their age through the rest of the toolchain naturally: `avatar lint` reports
-  `VRC001` (no `com.vrchat.avatars` package) and finds no SDK3 descriptor, and `avatar stats` on the
+- SDK2 avatars surface their age through the rest of the toolchain naturally: `avatar lint` on the
+  extracted project reports `VRC001` (no `com.vrchat.avatars` package) and finds no SDK3 descriptor, and `avatar stats` on the
   project finds no avatar because the prefab carries the SDK2 `VRC_AvatarDescriptor`, not the SDK3
   `VRCAvatarDescriptor`. That is no longer a dead end: `avatar migrate sdk3` consumes exactly this
   extractor's output and rewrites the prefab to SDK3 ([`migrate.md`](migrate.md)). Run

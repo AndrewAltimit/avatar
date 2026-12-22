@@ -26,7 +26,7 @@ fn to_fbx_bytes(tree: &Tree) -> Vec<u8> {
 
 /// A full set of Mixamo-named required humanoid bones (so every slot maps and every name differs
 /// from canonical), with `LeftHand` (7) mis-parented onto `Hips` (1) instead of `LeftForeArm` (6),
-/// plus non-standard units/axis.
+/// plus a Z-up axis.
 fn broken_rig_fbx() -> Vec<u8> {
     let tree = tree_v7400! {
         GlobalSettings: {

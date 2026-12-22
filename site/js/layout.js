@@ -21,6 +21,7 @@ const NAV = [
       { href: 'architecture.html',  text: 'How it stacks', key: 'architecture' },
       { href: 'quickstart.html',    text: 'Quick start',   key: 'quickstart' },
       { href: 'analyzer.html',      text: 'Avatar inspector', key: 'analyzer', accent: 'Try it' },
+      { href: 'project.html',       text: 'Project checker', key: 'project', accent: 'Try it' },
     ],
   },
   {

@@ -11,12 +11,22 @@
 //! - <https://creators.vrchat.com/avatars/expression-menu-and-controls/>
 
 use avatar_unity_yaml::{
-    UnityDocument, UnityFile, Yaml, field_bool, field_f64, field_i64, field_str,
+    UnityDocument, UnityFile, Yaml, field_bool, field_f64, field_i64, field_text, scalar_text,
 };
 use serde::Serialize;
 
+mod avatars;
+pub mod dynamics;
+
+pub use avatars::{AvatarScope, avatars_in};
+
 /// Total sync memory available to an avatar's synced expression parameters, in bits.
 pub const SYNC_BUDGET_BITS: u32 = 256;
+/// Maximum number of custom expression parameters on an avatar, synced or not
+/// (<https://creators.vrchat.com/avatars/animator-parameters/>).
+pub const MAX_PARAMETERS: usize = 8192;
+/// The menu control `type` that opens a sub-menu (the SDK's `ControlType.SubMenu`).
+pub const CONTROL_TYPE_SUB_MENU: i64 = 103;
 /// Maximum number of controls in a single expression menu.
 pub const MAX_MENU_CONTROLS: usize = 8;
 
@@ -38,7 +48,7 @@ impl ValueType {
         }
     }
 
-    /// Sync cost in bits: Bool is 1 bit, Int and Float are 8 bits each.
+    /// Default sync cost in bits: Bool is 1 bit, Int and Float are 8 bits each.
     pub fn cost_bits(self) -> u32 {
         match self {
             ValueType::Bool => 1,
@@ -56,15 +66,23 @@ pub struct ExpressionParameter {
     pub saved: bool,
     /// Whether the parameter is synced over the network (counts toward the budget).
     pub synced: bool,
+    /// `bitWidth`: the sync width chosen under "Show Advanced Options". Absent in assets saved by
+    /// an SDK that predates it.
+    pub bit_width: Option<i64>,
 }
 
 impl ExpressionParameter {
     /// Bits this parameter consumes from the sync budget (0 if not synced).
+    ///
+    /// Int and Float default to 8 bits and can be narrowed to as few as 2; Bool is always 1.
+    /// <https://creators.vrchat.com/avatars/animator-parameters/>
     pub fn sync_cost_bits(&self) -> u32 {
-        if self.synced {
-            self.value_type.cost_bits()
-        } else {
-            0
+        if !self.synced {
+            return 0;
+        }
+        match (self.value_type, self.bit_width) {
+            (ValueType::Int | ValueType::Float, Some(bits)) if bits > 0 => bits.clamp(2, 8) as u32,
+            (value_type, _) => value_type.cost_bits(),
         }
     }
 }
@@ -95,7 +113,7 @@ impl ExpressionParameters {
         }
         let parameters = list.iter().map(parse_parameter).collect::<Vec<_>>();
         Some(ExpressionParameters {
-            asset_name: doc.name().map(str::to_string),
+            asset_name: doc.name_text(),
             script_guid: doc.script_guid().map(str::to_string),
             parameters,
         })
@@ -111,11 +129,12 @@ fn parse_parameter(node: &Yaml) -> ExpressionParameter {
         .or_else(|| field_bool(node, "synced"))
         .unwrap_or(true);
     ExpressionParameter {
-        name: field_str(node, "name").unwrap_or_default().to_string(),
+        name: field_text(node, "name").unwrap_or_default(),
         value_type,
         default_value: field_f64(node, "defaultValue").unwrap_or(0.0),
         saved: field_bool(node, "saved").unwrap_or(false),
         synced,
+        bit_width: field_i64(node, "bitWidth"),
     }
 }
 
@@ -132,6 +151,8 @@ pub struct MenuControl {
     pub sub_parameters: Vec<String>,
     /// Whether this control points at a sub-menu asset.
     pub has_submenu: bool,
+    /// The `subMenu` reference itself.
+    pub sub_menu: AssetRef,
 }
 
 /// A parsed VRCExpressionsMenu asset.
@@ -154,7 +175,7 @@ impl ExpressionsMenu {
         }
         let controls = list.iter().map(parse_control).collect();
         Some(ExpressionsMenu {
-            asset_name: doc.name().map(str::to_string),
+            asset_name: doc.name_text(),
             script_guid: doc.script_guid().map(str::to_string),
             controls,
         })
@@ -162,32 +183,24 @@ impl ExpressionsMenu {
 }
 
 fn parse_control(node: &Yaml) -> MenuControl {
-    let parameter = node["parameter"]["name"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let name_of = |p: &Yaml| field_text(p, "name").filter(|s| !s.is_empty());
+    let parameter = name_of(&node["parameter"]);
 
     let sub_parameters = node["subParameters"]
         .as_vec()
-        .map(|v| {
-            v.iter()
-                .filter_map(|p| p["name"].as_str().filter(|s| !s.is_empty()))
-                .map(str::to_string)
-                .collect()
-        })
+        .map(|v| v.iter().filter_map(name_of).collect())
         .unwrap_or_default();
 
     // A sub-menu reference is a non-zero fileID (and usually a guid).
-    let sub = &node["subMenu"];
-    let has_submenu =
-        sub["guid"].as_str().is_some() || field_i64(sub, "fileID").is_some_and(|id| id != 0);
+    let sub_menu = AssetRef::parse(&node["subMenu"]);
 
     MenuControl {
-        name: field_str(node, "name").unwrap_or_default().to_string(),
+        name: field_text(node, "name").unwrap_or_default(),
         control_type: field_i64(node, "type").unwrap_or(0),
         parameter,
         sub_parameters,
-        has_submenu,
+        has_submenu: sub_menu.is_set(),
+        sub_menu,
     }
 }
 
@@ -385,16 +398,11 @@ impl AvatarDescriptor {
 
         let viseme_blendshapes = body["VisemeBlendShapes"]
             .as_vec()
-            .map(|v| {
-                v.iter()
-                    .filter_map(|s| s.as_str())
-                    .map(str::to_string)
-                    .collect()
-            })
+            .map(|v| v.iter().filter_map(scalar_text).collect())
             .unwrap_or_default();
 
         Some(AvatarDescriptor {
-            asset_name: doc.name().map(str::to_string),
+            asset_name: doc.name_text(),
             script_guid: doc.script_guid().map(str::to_string),
             view_position,
             lip_sync_mode: field_i64(body, "lipSync").unwrap_or(0),
@@ -536,6 +544,28 @@ MonoBehaviour:
         assert_eq!(p.synced_bits(), 9);
         assert_eq!(p.parameters[2].value_type, ValueType::Float);
         assert!(!p.parameters[2].synced);
+    }
+
+    #[test]
+    fn bit_width_narrows_the_sync_cost() {
+        let cost = |value_type: i64, extra: &str| {
+            let text = format!(
+                "--- !u!114 &1\nMonoBehaviour:\n  parameters:\n  - name: 1\n    \
+                 valueType: {value_type}\n    networkSynced: 1\n{extra}"
+            );
+            let file = UnityFile::parse(&text).unwrap();
+            let Some(VrcAsset::Parameters(p)) = classify(&file.documents[0]) else {
+                panic!("expected parameters");
+            };
+            assert_eq!(p.parameters[0].name, "1", "numeric names survive");
+            p.synced_bits()
+        };
+        assert_eq!(cost(0, "    bitWidth: 4\n"), 4);
+        assert_eq!(cost(1, "    bitWidth: 2\n"), 2);
+        assert_eq!(cost(1, "    bitWidth: 8\n"), 8);
+        assert_eq!(cost(0, "    bitWidth: 0\n"), 8, "unset");
+        assert_eq!(cost(0, ""), 8, "asset predates the field");
+        assert_eq!(cost(2, "    bitWidth: 8\n"), 1, "a bool is always one bit");
     }
 
     #[test]

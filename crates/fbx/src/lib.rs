@@ -16,6 +16,8 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used, clippy::expect_used))]
 
 mod mesh;
+mod morph;
+mod skim;
 
 use std::fs::File;
 use std::io::{BufReader, Cursor};
@@ -27,6 +29,9 @@ use fbxcel::low::v7400::AttributeValue;
 use fbxcel::tree::any::AnyTree;
 use fbxcel::tree::v7400::{NodeHandle, NodeId, Tree};
 use fbxcel::writer::v7400::binary::{FbxFooter, Writer};
+
+pub use morph::MorphTarget;
+pub use skim::count_triangles;
 
 /// A connection between two FBX objects. FBX connections point child -> parent.
 #[derive(Debug, Clone)]
@@ -83,7 +88,8 @@ impl FbxObject {
 /// Global document settings, useful for diagnosing unit/orientation problems.
 #[derive(Debug, Clone, Default)]
 pub struct GlobalSettings {
-    /// `UnitScaleFactor` — Unity expects FBX authored in centimeters (100.0) for 1:1 scale.
+    /// `UnitScaleFactor` — centimetres per file unit (1 = cm, 100 = m; FBX defaults to 1). Unity's
+    /// *Convert Units* scales the model by it, so both are normal exports.
     pub unit_scale_factor: Option<f64>,
     /// `UpAxis` (0 = X, 1 = Y, 2 = Z). Unity expects Y-up (1).
     pub up_axis: Option<i32>,
@@ -104,8 +110,12 @@ pub struct FbxScene {
 impl FbxScene {
     /// Load and parse a binary FBX file.
     pub fn load(path: &Path) -> Result<Self> {
-        let (version, tree) = load_tree(path)?;
-        Ok(Self::from_tree_ref(&tree, fbx_version_to_u32(version)))
+        Self::from_reader(open_fbx(path)?, &path.display().to_string())
+    }
+
+    /// Parse a binary FBX scene from an in-memory byte buffer.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        Self::from_reader(Cursor::new(bytes), "<bytes>")
     }
 
     /// Build the flattened read view (objects, connections, settings) from an already-parsed tree.
@@ -168,6 +178,7 @@ impl FbxScene {
                     .filter(|o| o.is_model())
                     .map(|o| o.name.clone());
                 BlendshapeChannel {
+                    id: ch.id,
                     name: ch.name.clone(),
                     geometry_id,
                     mesh_model_name,
@@ -180,6 +191,8 @@ impl FbxScene {
 /// One blendshape channel found in a scene — see [`FbxScene::blendshape_channels`].
 #[derive(Debug, Clone)]
 pub struct BlendshapeChannel {
+    /// The channel's FBX object id.
+    pub id: i64,
     /// The channel name — the blendshape name Unity imports.
     pub name: String,
     /// The mesh `Geometry` the channel deforms, when the deformer chain resolves.
@@ -194,6 +207,9 @@ pub struct BlendshapeChannel {
 /// file bails with a clean error instead of degrading into unbounded memory use during traversal.
 const MAX_NODE_DEPTH: usize = 1024;
 
+const UNSUPPORTED_VERSION: &str = "unsupported FBX tree version; only FBX 7.x binary files are \
+     supported (re-export as binary FBX if this is an ASCII file)";
+
 /// Parse a seekable reader into a versioned node tree.
 fn parse_tree<R: std::io::Read + std::io::Seek>(
     reader: R,
@@ -204,10 +220,7 @@ fn parse_tree<R: std::io::Read + std::io::Seek>(
             check_depth(&tree, src)?;
             Ok((version, tree))
         }
-        _ => bail!(
-            "unsupported FBX tree version; only FBX 7.x binary files are supported \
-             (re-export as binary FBX if this is an ASCII file)"
-        ),
+        _ => bail!(UNSUPPORTED_VERSION),
     }
 }
 
@@ -233,6 +246,10 @@ fn check_depth(tree: &Tree, src: &str) -> Result<()> {
 
 /// Load and parse a binary FBX file into a versioned node tree.
 fn load_tree(path: &Path) -> Result<(FbxVersion, Tree)> {
+    parse_tree(open_fbx(path)?, &path.display().to_string())
+}
+
+fn open_fbx(path: &Path) -> Result<BufReader<File>> {
     // Distinguish the common, recoverable mistakes up front so the error tells the caller (or an
     // agent) what to fix, rather than surfacing a bare "No such file or directory (os error 2)" or a
     // mid-parse "bad magic" from trying to read a directory as a binary FBX.
@@ -250,7 +267,7 @@ fn load_tree(path: &Path) -> Result<(FbxVersion, Tree)> {
         );
     }
     let file = File::open(path).with_context(|| format!("opening FBX file {}", path.display()))?;
-    parse_tree(BufReader::new(file), &path.display().to_string())
+    Ok(BufReader::new(file))
 }
 
 /// Collapse an `FbxVersion` to the `major*1000 + minor*100` form used by the read view.
@@ -301,6 +318,18 @@ impl FbxDocument {
     /// from the retained tree (they are not on the flattened [`FbxScene`]).
     pub fn meshes(&self) -> Result<Vec<avatar_mesh::RawMesh>> {
         mesh::extract_meshes(&self.tree, &self.scene())
+    }
+
+    /// Every blendshape channel's sparse control-point deltas, in
+    /// [`FbxScene::blendshape_channels`] order.
+    ///
+    /// Only the **full-weight** shape of a channel is read: for a progressive channel (several
+    /// in-between shapes, `FullWeights` ascending) that is the one with the greatest full weight,
+    /// so scaling its deltas linearly is exact at 0% and 100% and an approximation between.
+    /// Malformed entries (negative/out-of-range index, non-finite offset, missing coordinates)
+    /// are skipped; a shape without an `Indexes` array yields no deltas.
+    pub fn morph_targets(&self) -> Vec<MorphTarget> {
+        morph::extract_morph_targets(&self.tree, &self.scene())
     }
 
     /// `NodeId` of the object node (e.g. a `Model`) whose object id is `id`.

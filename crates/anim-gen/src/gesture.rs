@@ -312,7 +312,7 @@ impl GestureLayer {
             e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
             e.kv("m_PrefabInstance", "{fileID: 0}");
             e.kv("m_PrefabAsset", "{fileID: 0}");
-            e.kv("m_Name", &self.layer_name);
+            e.kv_str("m_Name", &self.layer_name);
             e.key("m_ChildStates");
             e.indented(|e| {
                 e.line("- serializedVersion: 1");
@@ -434,7 +434,7 @@ fn emit_state(e: &mut Emitter, state_id: i64, name: &str, motion: &ObjectRef) {
         e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
         e.kv("m_PrefabInstance", "{fileID: 0}");
         e.kv("m_PrefabAsset", "{fileID: 0}");
-        e.kv("m_Name", name);
+        e.kv_str("m_Name", name);
         e.kv("m_Speed", "1");
         e.kv("m_CycleOffset", "0");
         e.kv("m_Transitions", "[]");
@@ -497,7 +497,7 @@ fn emit_any_state_transition(e: &mut Emitter, t: &Transition, duration: f32) {
                 };
                 e.line(&format!("- m_ConditionMode: {mode}"));
                 e.indented(|e| {
-                    e.kv("m_ConditionEvent", parameter);
+                    e.kv_str("m_ConditionEvent", parameter);
                     // Unity's field name really is misspelled ("Treshold").
                     match cond {
                         Cond::Eq(_, v) | Cond::Ne(_, v) => e.kv_i64("m_EventTreshold", *v),

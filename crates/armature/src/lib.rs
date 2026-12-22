@@ -19,7 +19,7 @@ use serde::Serialize;
 
 pub use blender::blender_script;
 pub use humanoid::{BoneCategory, HumanBone, NameInfo, Requirement, Side};
-pub use repair::{RepairEdit, RepairPlan, apply_plan, plan_repairs};
+pub use repair::{RepairEdit, RepairPlan, apply_plan, plan_repairs, unit_name};
 
 /// A bone in the extracted skeleton (one `Model` object).
 #[derive(Debug, Clone)]

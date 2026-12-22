@@ -26,7 +26,7 @@ use crate::cmd::fbx::{InspectSummary, inspect_summary};
 
 #[derive(Args, Debug)]
 pub struct DescribeArgs {
-    /// Path to a binary FBX file, or a Unity project (or any path inside one).
+    /// Path to a binary FBX file, a `.unitypackage`, or a Unity project (or any path inside one).
     path: PathBuf,
     /// Emit the consolidated report as machine-readable JSON instead of human-readable text.
     #[arg(long)]
@@ -113,11 +113,11 @@ pub fn build(path: &std::path::Path) -> Result<DescribeReport> {
             project: None,
         })
     } else {
-        let lint = avatar_lint::run(path)?;
+        let (lint, avatars) = crate::project_input::lint_and_stats(path)?;
         let project = ProjectDescribe {
             lint_errors: lint.error_count(),
             lint_warnings: lint.warn_count(),
-            avatars: avatar_stats::analyze_project(path)?,
+            avatars,
             lint,
         };
         Ok(DescribeReport {

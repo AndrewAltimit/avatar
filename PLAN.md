@@ -242,13 +242,13 @@ by walking the transform hierarchy under each PhysBone's `rootTransform` (descen
 colliders — an estimate of VRChat's Avatar-Dynamics cost; PhysBones with an unresolvable root are
 flagged), so a project gets a unified geometry+component rank on both platforms. Limit tables (PC +
 Android) are encoded as data (decision §7, risk 3). **Total particle count** (per `ParticleSystem`:
-`min(maxParticles, ceil(rate × lifetime))`, summed; unparseable systems flagged) and **constraint
-count + depth** (Unity constraint class ids 320–325 + structural VRChat constraints; depth = longest
+`maxParticles`, summed; unparseable systems flagged) and **constraint
+count + depth** (Unity constraint class ids + structural VRChat constraints; depth = longest
 constraint→source chain via a cycle-safe walk) are now measured rather than deferred. **Mesh-particle
 polygon cost** (mesh-mode renderer's mesh triangles × particle count, resolved through the
 renderer→mesh→FBX chain — approximate) and **particle trail/collision flags** (systems with
-`TrailModule`/`CollisionModule` enabled) have now landed too, emptying the `not_evaluated` list by
-default. Behaviour: `docs/reference/performance-stats.md`.
+`TrailModule`/`CollisionModule` enabled) have now landed too; `not_evaluated` still
+lists what the project view never measures (bounds size, face tracking, forwarded parameters). Behaviour: `docs/reference/performance-stats.md`.
 
 ### Runtime rig layer (built, green) — the "drive a rig at runtime" band
 

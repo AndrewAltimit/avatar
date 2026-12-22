@@ -32,6 +32,8 @@ keeps working across SDK versions. Everything else is counted by stable Unity cl
 ## Key API
 
 - `analyze_fbx(&Path) -> Result<PerfReport>` and `analyze_project(&Path) -> Result<Vec<PerfReport>>`.
+- `analyze_project_in(source, project)` — the project side over any `ProjectSource`, e.g. an
+  unextracted `.unitypackage`.
 - `PerfReport` — `stats: Vec<MetricStat>`, `not_evaluated`, and `overall(Platform)`.
 - `MetricStat` — `metric`, `name`, `value`, and per-platform `pc` / `android` `Rank`.
 - `Metric` — the ranked metrics; `Metric::limits(Platform)` is the threshold table as data.
@@ -52,9 +54,10 @@ DXT/BC for PC, ASTC/ETC2 for Android — an estimate, documented as such), and *
 affected-transform / collision-check counts** (walking the transform hierarchy under each PhysBone's
 `rootTransform` — descendants minus `ignoreTransforms`, plus endpoints, × assigned colliders; an
 estimate of VRChat's Avatar-Dynamics cost), for a unified geometry+component rank. **Total particles**,
-**constraint count + depth**, **mesh-particle polygon cost** (mesh-mode renderer triangles × particle
-count, resolved through the renderer→mesh→FBX chain — approximate), and **particle trail/collision
-flags** are now measured too, so `not_evaluated` is empty by default.
+**constraint count + depth**, **mesh-particle polygon cost** (mesh-mode renderer triangles × max
+particles, resolved through the renderer→mesh→FBX chain), **particle trail/collision flags**, and
+**raycasts** are measured too. Not measured: bounds size, cloth vertices, face tracking; and nested
+prefab/model instances are not expanded. `not_evaluated` says so.
 
 ## Features
 

@@ -1,0 +1,3 @@
+# Golden snapshots, Unity YAML and shell scripts are compared / executed byte-for-byte, so check
+# everything out with LF even where Git for Windows defaults to core.autocrlf=true.
+* text=auto eol=lf

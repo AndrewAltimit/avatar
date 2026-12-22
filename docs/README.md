@@ -14,7 +14,7 @@ Documentation for the [avatar](../README.md) monorepo. Start with the root
 - [`reference/humanoid-bones.md`](reference/humanoid-bones.md) — Unity humanoid bones and VRChat rig
   requirements; the table `avatar-armature` infers and validates against.
 - [`reference/sdk3-lint-rules.md`](reference/sdk3-lint-rules.md) — every `avatar lint` rule
-  (`VRC001`–`VRC062`), how assets are identified, and the valueType/budget encodings.
+  (`VRC001`–`VRC064`), how assets are identified, and the valueType/budget encodings.
 - [`reference/unity-asset.md`](reference/unity-asset.md) — `avatar-unity-asset`: typed
   AnimatorController (`.controller`) + AnimationClip (`.anim`) reading — parameters, states, Write
   Defaults, blend trees, curve bindings — the readers the controller/clip lint rules consume.
@@ -56,7 +56,8 @@ Documentation for the [avatar](../README.md) monorepo. Start with the root
 
 The same material, rendered: [andrewaltimit.github.io/avatar](https://andrewaltimit.github.io/avatar/)
 — built from [`site/`](../site/README.md) on every push to `main`, including the in-browser
-WebAssembly [avatar inspector](https://andrewaltimit.github.io/avatar/analyzer.html). The Markdown in
+WebAssembly [avatar inspector](https://andrewaltimit.github.io/avatar/analyzer.html) and
+[project checker](https://andrewaltimit.github.io/avatar/project.html). The Markdown in
 this directory stays the source of truth.
 
 ## Planned directories

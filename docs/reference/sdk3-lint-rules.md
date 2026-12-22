@@ -11,12 +11,14 @@ Descriptor, `VRC04x` animator controllers + animation clips, `VRC05x` PhysBones 
 |------|----------|------|--------|
 | `VRC001` | warn | VRChat avatar SDK (`com.vrchat.avatars`) not found in `vpm-manifest.json` | [VPM](https://vcc.docs.vrchat.com/vpm/) |
 | `VRC002` | info | No VRC Avatar Descriptor found in any scene/prefab under `Assets/` (only emitted when the avatar SDK is present) | [descriptor](https://creators.vrchat.com/avatars/) |
-| `VRC010` | error | Synced expression parameters exceed the **256-bit** budget (Bool = 1 bit, Int/Float = 8 bits; only `networkSynced` params count) | [budget](https://feedback.vrchat.com/avatar-30/p/1332-bug-vrcexpressionparameters-fail-to-load-correctly-with-more-than-256-param) |
-| `VRC011` | warn | Duplicate expression parameter name within one asset | — |
+| `VRC010` | error | Synced expression parameters exceed the **256-bit** budget (Bool = 1 bit; Int/Float = their `bitWidth`, 8 by default and at least 2; only `networkSynced` params count) | [parameters](https://creators.vrchat.com/avatars/animator-parameters/) |
+| `VRC011` | warn | Duplicate expression parameter name within one asset (unnamed rows are ignored) | — |
 | `VRC012` | info | An Expression Parameter is referenced by **no** menu control, animator condition, or blend tree **anywhere in the project** — a project-wide superset of `VRC036`. Advisory only (high false-positive rate: a name can be supplied by OSC/contacts/Modular Avatar/VRCFury). Built-ins and default-layer params (`VRCEmote`, `VRCFaceBlendH/V`) are excluded | — |
+| `VRC013` | error | More than **8192** expression parameters in one asset, synced or not (built-ins don't count) | [parameters](https://creators.vrchat.com/avatars/animator-parameters/) |
 | `VRC020` | error | Expression menu has more than **8** controls | [menus](https://creators.vrchat.com/avatars/expression-menu-and-controls/) |
 | `VRC021` | warn | Menu control references a parameter not declared in any Expression Parameters asset (and not a [built-in](https://creators.vrchat.com/avatars/animator-parameters/)). May be generated at build time (e.g. Modular Avatar) | — |
 | `VRC022` | warn | A menu control drives nothing — no `parameter`, no `subParameters`, and no sub-menu | [menus](https://creators.vrchat.com/avatars/expression-menu-and-controls/) |
+| `VRC023` | warn | A sub-menu control (`type: 103`) whose `subMenu` is unassigned, or points at a guid not in the project — selecting it opens nothing | [menus](https://creators.vrchat.com/avatars/expression-menu-and-controls/) |
 | `VRC030` | warn | Descriptor uses custom expressions but its **Expression Parameters** reference is unassigned, points at a missing asset (guid not in the project), or resolves to something that isn't an Expression Parameters asset | — |
 | `VRC031` | warn | Same as `VRC030`, for the descriptor's **Expression Menu** reference | — |
 | `VRC032` | warn | A custom (non-default) playable layer references an animator controller whose guid is not present in the project | [playable layers](https://creators.vrchat.com/avatars/playable-layers/) |
@@ -24,7 +26,7 @@ Descriptor, `VRC04x` animator controllers + animation clips, `VRC05x` PhysBones 
 | `VRC034` | warn | Eye Look is enabled but no eye bones are assigned | [eye look](https://creators.vrchat.com/avatars/avatar-descriptor/#eye-look) |
 | `VRC035` | warn | Eyelid Type is Blendshapes but no eyelid skinned mesh is assigned | [eye look](https://creators.vrchat.com/avatars/avatar-descriptor/#eye-look) |
 | `VRC036` | warn | An Expression Parameter is used by none of the avatar's (resolvable, non-default) playable-layer animator controllers — likely a forgotten wiring, unless driven by OSC/contacts/Modular Avatar/VRCFury. Default-layer params (`VRCEmote`, `VRCFaceBlendH/V`) and built-ins are excluded | — |
-| `VRC037` | warn | An Expression Parameter shares a name with an animator parameter but has an incompatible type (Int↔Int, Float↔Float, Bool↔Bool) | — |
+| `VRC037` | info | An Expression Parameter shares a name with an animator parameter of a different type. Supported — VRChat converts the value, and the message says how (e.g. Float → Int rounds) — so only worth a look if unintended | [conversion](https://creators.vrchat.com/avatars/animator-parameters/#mismatched-parameter-type-conversion) |
 | `VRC038` | warn | When lip-sync uses viseme blend shapes and the entry count is correct (15), a viseme entry is empty/`-none-`, or two entries name the same blend shape — complements `VRC033` (which only checks the mesh + count) | [lip sync](https://creators.vrchat.com/avatars/avatar-descriptor/#lipsync) |
 | `VRC039` | warn | A viseme blendshape name doesn't exist on the viseme mesh's **source FBX** (its morph channels) — the cross-layer descriptor↔mesh check; silently broken lip-sync in-game. Resolves descriptor → SkinnedMeshRenderer → `m_Mesh` guid → `.fbx`; every unresolvable step (unassigned mesh = `VRC033`, missing guid, non-FBX mesh) returns quietly | [lip sync](https://creators.vrchat.com/avatars/avatar-descriptor/#lipsync) |
 | `VRC040` | warn | A transition condition references an animator parameter not declared in that controller (Unity requires the parameter to exist, so the transition silently never fires) | [animator](https://docs.unity3d.com/Manual/class-AnimatorController.html) |
@@ -34,15 +36,18 @@ Descriptor, `VRC04x` animator controllers + animation clips, `VRC05x` PhysBones 
 | `VRC044` | warn | States in **one** controller mix Write Defaults on and off — a common cause of broken/sticky VRChat animations | [write defaults](https://creators.vrchat.com/avatars/best-practices/migrating-existing-avatars-to-write-defaults-off/) |
 | `VRC045` | warn | Write Defaults is inconsistent **across** the avatar's resolvable, non-default playable-layer controllers (e.g. one layer all-on, another all-off) — the avatar-level counterpart to `VRC044`. Needs ≥2 resolvable controllers | [write defaults](https://creators.vrchat.com/avatars/best-practices/migrating-existing-avatars-to-write-defaults-off/) |
 | `VRC046` | warn | A state's `m_Motion` (or a blend-tree child's) references a motion by a guid not present in the project — the clip was moved or deleted, so the state silently plays nothing | — |
-| `VRC047` | warn | A clip played by the avatar's **FX** playable layer animates transform (position/rotation/scale) or humanoid-muscle curves; the FX layer is for non-transform animation (blendshapes, toggles, materials). Only standalone `.anim` assets are inspectable; FBX-embedded clips are skipped | [playable layers](https://creators.vrchat.com/avatars/playable-layers/) |
+| `VRC047` | warn | A clip played by the avatar's **FX** playable layer animates transform (position/rotation/scale) or humanoid-muscle curves; the FX layer is for non-transform animation (blendshapes, toggles, materials). Curves driving an animator *parameter* bind to the same class as muscles but are fine on FX, and are told apart by name. Only standalone `.anim` assets are inspectable; FBX-embedded clips are skipped | [playable layers](https://creators.vrchat.com/avatars/playable-layers/) |
 | `VRC048` | info | A state has no Motion assigned at all (plays nothing). Advisory — empty states are a common intentional idiom (e.g. a Write-Defaults-off buffer state) | — |
 | `VRC049` | info | An animation clip has **no curves** — a no-op asset, usually an authoring slip | — |
-| `VRC050` | warn | A PhysBone's root transform can't be resolved in the file — `rootTransform` (or, when unset, the transform on the PhysBone's own GameObject) doesn't point at a transform present here (e.g. stripped from a nested prefab) | [PhysBones](https://creators.vrchat.com/avatars/avatar-dynamics/physbones/) |
+| `VRC050` | warn | A PhysBone's root transform can't be resolved in the file — `rootTransform` (or, when unset, the transform on the PhysBone's own GameObject) doesn't point at a transform present here . A root inside a nested prefab/model instance is normal, so it is not flagged (nor judged by `VRC051`) | [PhysBones](https://creators.vrchat.com/avatars/avatar-dynamics/physbones/) |
 | `VRC051` | warn | A PhysBone's root resolves but it moves **zero** transforms (no child bones under the root and no endpoint) — it simulates nothing | [PhysBones](https://creators.vrchat.com/avatars/avatar-dynamics/physbones/) |
 | `VRC052` | warn | A PhysBone's `colliders` list has slots but **every** slot is a null reference. A genuinely empty `colliders: []` is fine | [PhysBone colliders](https://creators.vrchat.com/avatars/avatar-dynamics/physbones/#colliders) |
+| `VRC053` | info | The avatar exceeds a **mobile hard cap**: 8 PhysBones, 64 affected transforms, 16 PhysBone colliders, 64 collision checks, 16 contacts, 150 constraints, or constraint depth 50. Past any of them VRChat removes *all* PhysBones, contacts, and constraints on Android/iOS, even with "Show Avatar". Counts only what is under each avatar's own GameObject, not the rest of the scene | [mobile limits](https://creators.vrchat.com/avatars/avatar-performance-ranking-system/#mobile-avatar-component-limits) |
 | `VRC060` | warn | A MonoBehaviour's `m_Script` is the null reference — Unity's "Missing (Mono Script)". The SDK's build validation refuses to upload with missing scripts present. Stripped prefab-instance placeholders and docs without an `m_Script` field are not counted | — |
-| `VRC061` | info | A material on one of the avatar's renderers uses a shader that is not in VRChat's Android/Quest mobile whitelist (`VRChat/Mobile/*`) — fine for a PC-only avatar (hence Info; the build target isn't knowable offline), blocks a Quest upload. Conservative: flags only positively-identified non-mobile shaders (built-in Unity shaders, or a project `.shader` whose declared name lacks the prefix); unresolvable guids (package shaders) are skipped | [Quest content limits](https://creators.vrchat.com/platforms/android/quest-content-limitations/) |
+| `VRC061` | info | A material on one of the avatar's renderers uses a shader that is not in VRChat's Android/Quest mobile whitelist (`VRChat/Mobile/*`) — fine for a PC-only avatar (hence Info; the build target isn't knowable offline), blocks a Quest upload. Conservative: flags only positively-identified non-mobile shaders (built-in Unity shaders, or a project `.shader` whose declared name lacks the prefix); unresolvable guids (e.g. shaders from a Unity registry package) are skipped | [Quest content limits](https://creators.vrchat.com/platforms/android/quest-content-limitations/) |
 | `VRC062` | warn | A custom-layer animation drives a blendshape the descriptor **registers as an eyelid** (`eyelidType: Blendshapes` + `eyelidsBlendshapes` index) — VRChat's eyelid driver writes registered shapes *after* the animators every frame, so the animation is silently overridden in-game (the classic "my blink expression does nothing"). Fires regardless of `enableEyeLook`. Resolves eyelid mesh → `m_Mesh` guid → source FBX → morph channels in **import order** (how Unity numbers blendshapes) → names at the registered indices, then scans the custom layers' clips (state motions + blend-tree children) for non-zero `blendShape.<name>` curves; unresolvable steps return quietly. Note the SDK enum: `eyelidType` 0 None, 1 Bones, **2 Blendshapes** | [eye look](https://creators.vrchat.com/avatars/avatar-descriptor/#eye-look) |
+| `VRC063` | warn | A file, or some objects in it, couldn't be read, so findings may be incomplete: unparseable YAML (the rest of the file is still linted) or Unity's binary serialization. Binary prefabs/scenes/controllers/clips share one warning, since the cause is one project setting; a binary `.asset` (normal for lighting data, navmeshes, terrain, …) is only reported if an avatar uses it as its menu or parameters | — |
+| `VRC064` | info | Unity constraint components on an avatar, which VRChat disables on Android/Quest (use VRChat Constraints there) | [Quest limits](https://creators.vrchat.com/platforms/android/quest-content-limitations/) |
 
 ## How assets are identified
 
@@ -54,7 +59,10 @@ versions. The `m_Script` GUID is still captured for reference.
 
 `.asset` ScriptableObjects, `.prefab`, and `.unity` scenes are all scanned. Cross-asset
 references (e.g. a descriptor's `expressionParameters`/`expressionsMenu`/`animatorController`) are
-resolved by building a guid→path index from the project's `.meta` files. Note: a Unity guid is 32
+resolved by building a guid→path index from the `.meta` files under `Assets/` and `Packages/`.
+Package contents are not linted, but the menu, parameters, and controllers a descriptor uses from a
+package are read so the cross-checks see them. Packages from Unity's own registry live in `Library/`
+and aren't indexed. Note: a Unity guid is 32
 hex characters and is parsed as a *string*; a reference with only a local `fileID` (no guid)
 cannot be resolved across files and is skipped rather than flagged.
 
@@ -75,18 +83,19 @@ they don't need a built-in allow-list.
 Current scope: Expression Parameters/Menus (`*.asset`); the VRC Avatar Descriptor in
 prefabs/scenes (expression + playable-layer references, viseme lip-sync incl. per-entry checks
 and the viseme↔source-FBX morph-channel cross-check, eye-look config, a cross-check that
-expression parameters are actually wired to the avatar's animator controllers by name and type,
+expression parameters are actually wired to the avatar's animator controllers,
 and avatar-level Write-Defaults consistency); animator
 controllers (`.controller`: parameter references, default states, Write Defaults consistency,
 duplicate parameters); **animation clips** (`.anim`: missing/unassigned state motions, FX-layer
 transform/muscle curves, empty clips — `VRC046`–`VRC049`); and **PhysBones / Avatar Dynamics** in
-prefabs/scenes (`VRC05x`: root resolution, zero-transform PhysBones, unwired collider slots), plus
-project/VPM info. Not yet: contacts. See `PLAN.md` for the roadmap.
+prefabs/scenes (`VRC05x`: root resolution, zero-transform PhysBones, unwired collider slots, mobile
+hard caps), plus project/VPM info. Not yet: contact setup. See `PLAN.md` for the roadmap.
 
 ### PhysBone (Avatar-Dynamics) recognition (`VRC05x`)
 
 PhysBones are recognized **structurally** (a `MonoBehaviour` carrying `endpointPosition` or
-`multiChildType`), never by `m_Script` guid — the same test `avatar stats` uses. A PhysBone's root
+`multiChildType`), never by `m_Script` guid — the same code `avatar stats` uses
+(`avatar_vrc_descriptor::dynamics`). A PhysBone's root
 is its `rootTransform` when set, else the transform on its own GameObject; the affected-transform
 count walks the transform hierarchy under that root (descendants minus `ignoreTransforms`, plus one
 endpoint per chain tip when `endpointPosition` is non-zero), mirroring the stats estimate. These
@@ -99,5 +108,6 @@ The descriptor's playable layers point at animator controllers by guid; `VRC036`
 those (skipping `isDefault` layers, which use VRChat's built-in controllers that aren't in the
 project) and compare the union of their declared parameters against the avatar's Expression
 Parameters. A name with no match anywhere is `VRC036` (forgotten wiring — hedged, since OSC/contacts
-or build-time tools can supply it); a name that matches but with a mismatched type is `VRC037`. The
+or build-time tools can supply it); a name that matches with a different type is `VRC037` (advisory,
+since VRChat converts between them). The
 check is skipped entirely when no playable-layer controller resolves (nothing to conclude from).

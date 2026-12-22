@@ -292,8 +292,29 @@ fn rejects_absolute_and_drive_letter_paths_on_extract() {
     assert_eq!(report.files_written, 1);
     assert_eq!(report.skipped_unsafe.len(), 2);
     assert!(dir.join("Assets/keep.txt").is_file());
-    assert!(!dir.join("C:").exists());
+    // (No `!dir.join("C:").exists()` check: on Windows that join *is* the drive, which exists.)
+    let written: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+    assert_eq!(written.len(), 1, "only Assets/ may be created: {written:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn safe_join_rejects_a_drive_prefix_in_any_segment() {
+    // `PathBuf::push("C:")` *replaces* the path on Windows, so a drive hidden mid-path would
+    // escape the destination; `name:stream` would write an NTFS alternate data stream.
+    let base = Path::new("dest");
+    for hostile in [
+        "Assets/C:/evil.dll",
+        "Assets\\c:\\evil.dll",
+        "Assets/D:evil",
+        "Assets/a.txt:ads",
+    ] {
+        assert_eq!(safe_join(base, hostile), None, "{hostile}");
+    }
+    assert_eq!(
+        safe_join(base, "Assets/./ok.txt"),
+        Some(base.join("Assets").join("ok.txt"))
+    );
 }
 
 #[test]
@@ -345,4 +366,89 @@ fn rejects_total_exceeding_aggregate_cap() {
         err.to_string().contains("total size cap"),
         "unexpected error: {err}"
     );
+}
+
+fn text_file<'a>(guid: &'a str, pathname: &'a str, asset: &'a [u8]) -> Member<'a> {
+    Member {
+        guid,
+        pathname: Some(pathname),
+        asset: Some(asset),
+        meta: Some(b"meta"),
+    }
+}
+
+fn extract_to_temp(label: &str, members: &[Member]) -> (PathBuf, ExtractReport) {
+    let dest = std::env::temp_dir().join(format!("avatar-up-{}-{label}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dest);
+    let pkg = UnityPackage::read(&build_package(members)[..]).unwrap();
+    let report = pkg.extract(&dest).unwrap();
+    (dest, report)
+}
+
+/// Pathnames differing in case are two files or one, depending on the filesystem. Either way the
+/// counts match what is on disk, and nothing vanishes unreported.
+#[test]
+fn extract_reports_case_collisions() {
+    let (dest, report) = extract_to_temp(
+        "case",
+        &[
+            text_file("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Assets/A.txt", b"first"),
+            text_file(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "Assets/a.txt",
+                b"second",
+            ),
+        ],
+    );
+    let on_disk = std::fs::read_dir(dest.join("Assets")).unwrap().count();
+    let first = std::fs::read(dest.join("Assets/A.txt")).unwrap();
+    std::fs::remove_dir_all(&dest).unwrap();
+    assert_eq!(report.files_written + report.meta_written, on_disk);
+    assert_eq!(report.files_written + report.collisions.len(), 2);
+    assert_eq!(first, b"first");
+    if let [c] = &report.collisions[..] {
+        assert_eq!((&c.path[..], &c.kept[..]), ("Assets/a.txt", "Assets/A.txt"));
+    }
+}
+
+/// The same pathname under two GUIDs collides on every filesystem.
+#[test]
+fn extract_reports_duplicate_pathnames() {
+    let (dest, report) = extract_to_temp(
+        "duplicate",
+        &[
+            text_file("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "Assets/A.txt", b"first"),
+            text_file(
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "Assets/A.txt",
+                b"second",
+            ),
+        ],
+    );
+    std::fs::remove_dir_all(&dest).unwrap();
+    assert_eq!((report.files_written, report.meta_written), (1, 1));
+    assert_eq!(report.collisions.len(), 1);
+}
+
+#[test]
+fn extract_continues_past_unwritable_names() {
+    let too_long = format!("Assets/{}.txt", "x".repeat(300));
+    let mut members = vec![
+        text_file("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", &too_long, b"x"),
+        text_file("cccccccccccccccccccccccccccccccc", "Assets/fine.txt", b"ok"),
+    ];
+    if cfg!(windows) {
+        members.push(text_file(
+            "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "Assets/what?.txt",
+            b"x",
+        ));
+    }
+    let (dest, report) = extract_to_temp("unwritable", &members);
+    let fine = std::fs::read(dest.join("Assets/fine.txt")).unwrap();
+    std::fs::remove_dir_all(&dest).unwrap();
+    assert_eq!(fine, b"ok");
+    assert_eq!(report.files_written, 1);
+    assert_eq!(report.failed.len(), members.len() - 1);
+    assert_eq!(report.failed[0].path, too_long);
 }

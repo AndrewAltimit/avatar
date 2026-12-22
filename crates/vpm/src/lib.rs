@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use avatar_unity_yaml::{DiskSource, ProjectSource};
 use serde::Deserialize;
 
 /// The VRChat avatar SDK package id.
@@ -52,19 +53,20 @@ impl UnityProject {
     pub fn discover(start: &Path) -> Result<Self> {
         let start = start
             .canonicalize()
+            .map(strip_verbatim)
             .with_context(|| format!("resolving path {}", start.display()))?;
 
         let mut dir: Option<&Path> = Some(&start);
         while let Some(d) = dir {
             if d.join("Packages/vpm-manifest.json").is_file() {
-                return Self::load(d);
+                return Self::load(&DiskSource, d);
             }
             dir = d.parent();
         }
 
         // No VPM manifest found; accept a bare Unity project (has Assets/).
         if start.join("Assets").is_dir() {
-            return Self::load(&start);
+            return Self::load(&DiskSource, &start);
         }
 
         bail!(
@@ -73,9 +75,11 @@ impl UnityProject {
         )
     }
 
-    fn load(root: &Path) -> Result<Self> {
-        let unity_version = read_unity_version(root);
-        let packages = read_manifest(root)?;
+    /// Read the project whose root (the directory holding `Assets/`) is `root` in `source`. For an
+    /// in-memory source, whose paths are project-relative, that is the empty path.
+    pub fn load(source: &dyn ProjectSource, root: &Path) -> Result<Self> {
+        let unity_version = read_unity_version(source, root);
+        let packages = read_manifest(source, root)?;
         Ok(UnityProject {
             root: root.to_path_buf(),
             unity_version,
@@ -102,8 +106,17 @@ impl UnityProject {
     }
 }
 
-fn read_unity_version(root: &Path) -> Option<String> {
-    let text = std::fs::read_to_string(root.join("ProjectSettings/ProjectVersion.txt")).ok()?;
+/// `canonicalize` returns `\\?\C:\…` on Windows, which leaks into reports and which other tools
+/// reject when pasted. Drop the prefix from plain drive paths; UNC paths keep it.
+fn strip_verbatim(path: PathBuf) -> PathBuf {
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path,
+    }
+}
+
+fn read_unity_version(source: &dyn ProjectSource, root: &Path) -> Option<String> {
+    let text = source.read_text(&root.join("ProjectSettings/ProjectVersion.txt"))?;
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix("m_EditorVersion:") {
             return Some(rest.trim().to_string());
@@ -125,13 +138,14 @@ struct RawVersion {
     version: Option<String>,
 }
 
-fn read_manifest(root: &Path) -> Result<Vec<Package>> {
+fn read_manifest(source: &dyn ProjectSource, root: &Path) -> Result<Vec<Package>> {
     let path = root.join("Packages/vpm-manifest.json");
-    if !path.is_file() {
+    if !source.is_file(&path) {
         return Ok(Vec::new());
     }
-    let text =
-        std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let text = source
+        .read_text(&path)
+        .with_context(|| format!("reading {}", path.display()))?;
     let manifest: RawManifest =
         serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
 

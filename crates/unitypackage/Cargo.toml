@@ -8,6 +8,7 @@ license.workspace = true
 name = "avatar_unitypackage"
 
 [dependencies]
+avatar-unity-yaml = { path = "../unity-yaml" }
 anyhow.workspace = true
 serde = { workspace = true }
 flate2.workspace = true

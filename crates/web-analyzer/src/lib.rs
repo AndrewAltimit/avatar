@@ -20,7 +20,7 @@
 //!
 //! Built for the site with `wasm-pack build crates/web-analyzer --target web`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
 use avatar_armature::{HumanBone, Skeleton};
@@ -28,6 +28,8 @@ use avatar_fbx::FbxScene;
 use avatar_mesh::RawMesh;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
+
+pub mod project;
 
 pub mod math;
 
@@ -43,10 +45,32 @@ pub struct Report {
     pub global_settings: GlobalSettingsSummary,
     pub armature: avatar_armature::ArmatureReport,
     pub stats: avatar_stats::PerfReport,
+    /// The limits behind the ranks in `stats`, by metric name.
+    pub rank_limits: BTreeMap<&'static str, RankLimits>,
     pub blendshapes: Vec<Blendshape>,
     pub meshes: Vec<MeshSummary>,
     pub materials: Vec<MaterialSummary>,
     pub bone_tree: Vec<BoneTreeEntry>,
+}
+
+/// The most a metric may measure for Excellent, Good, Medium and Poor; `None` where it isn't ranked.
+#[derive(Serialize)]
+pub struct RankLimits {
+    pub pc: Option<[u64; 4]>,
+    pub android: Option<[u64; 4]>,
+}
+
+impl RankLimits {
+    fn of(metric: avatar_stats::Metric) -> Self {
+        let on = |platform| {
+            let l = metric.limits(platform)?;
+            Some([l.excellent, l.good, l.medium, l.poor])
+        };
+        Self {
+            pc: on(avatar_stats::Platform::Pc),
+            android: on(avatar_stats::Platform::Android),
+        }
+    }
 }
 
 /// Coarse object counts so the page can show what the file contains at a glance.
@@ -65,6 +89,8 @@ pub struct FbxSummary {
 #[derive(Serialize)]
 pub struct GlobalSettingsSummary {
     pub unit_scale_factor: Option<f64>,
+    /// The unit of length that factor stands for; `None` when it is unspecified or non-standard.
+    pub unit: Option<&'static str>,
     pub up_axis: Option<i32>,
     pub front_axis: Option<i32>,
 }
@@ -281,6 +307,7 @@ pub fn analyze(bytes: &[u8], name: &str) -> Result<Report> {
     let gs = &scene.global_settings;
     let global_settings = GlobalSettingsSummary {
         unit_scale_factor: gs.unit_scale_factor,
+        unit: gs.unit_scale_factor.and_then(avatar_armature::unit_name),
         up_axis: gs.up_axis,
         front_axis: gs.front_axis,
     };
@@ -324,6 +351,11 @@ pub fn analyze(bytes: &[u8], name: &str) -> Result<Report> {
         fbx,
         global_settings,
         armature,
+        rank_limits: stats
+            .stats
+            .iter()
+            .map(|m| (m.name, RankLimits::of(m.metric)))
+            .collect(),
         stats,
         blendshapes,
         meshes,
@@ -340,8 +372,8 @@ pub fn analyze_fbx(bytes: &[u8], name: &str) -> Result<String, JsError> {
     serde_json::to_string(&report).map_err(|e| JsError::new(&e.to_string()))
 }
 
-/// The avatar-testkit synthetic humanoid skeleton (bones only, no geometry), as
-/// binary FBX bytes — the "try a sample" file.
+/// The avatar-testkit skinned synthetic humanoid (with working blendshapes), as binary FBX
+/// bytes — the "try a sample" file.
 #[wasm_bindgen]
 pub fn sample_fbx() -> Vec<u8> {
     avatar_testkit::fbx::humanoid_skinned()
@@ -537,10 +569,11 @@ struct ManifestBlendshape {
     name: String,
     mesh: Option<usize>,
     group: BlendshapeGroup,
+    /// Control points the shape moves; 0 ⇒ nothing to preview.
+    control_points: usize,
 }
 
 /// Flat GPU-ready buffers for one mesh.
-#[derive(Default)]
 struct MeshBuffers {
     positions: Vec<f32>,
     normals: Vec<f32>,
@@ -549,6 +582,58 @@ struct MeshBuffers {
     triangle_materials: Vec<u32>,
     skin_indices: Vec<u32>,
     skin_weights: Vec<f32>,
+    /// Source control point per emitted vertex: what blendshape deltas are keyed by.
+    control_point_of_vertex: Vec<u32>,
+    /// Whether `normals` came from the file (see [`SceneView::normal_groups`]).
+    has_file_normals: bool,
+    /// The rotation `positions` went through, for the blendshape deltas.
+    place: Quat,
+}
+
+/// The vertices one blendshape channel moves on the exported mesh, and by how much at 100%.
+/// Sparse: only moved vertices are listed.
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct ShapeDeltas {
+    vertices: Vec<u32>,
+    offsets: Vec<f32>,
+}
+
+#[wasm_bindgen]
+impl ShapeDeltas {
+    /// Moved vertices (indices into the mesh's `positions`), ascending.
+    pub fn vertices(&self) -> Vec<u32> {
+        self.vertices.clone()
+    }
+
+    /// Flat xyz offset per entry of `vertices`, in the same uprighted space as `positions`.
+    pub fn offsets(&self) -> Vec<f32> {
+        self.offsets.clone()
+    }
+}
+
+/// Expand sparse control-point deltas onto emitted vertices, rotating each by `place`. Offsets
+/// are directions: they take the rotation `positions` got and never a translation. If an index
+/// repeats, its last delta wins.
+fn expand_deltas(
+    indexes: &[u32],
+    deltas: &[[f32; 3]],
+    control_point_of_vertex: &[u32],
+    place: Quat,
+) -> ShapeDeltas {
+    let by_point: HashMap<u32, [f32; 3]> = indexes
+        .iter()
+        .zip(deltas)
+        .map(|(&cp, &d)| (cp, place.rotate(Vec3::from(d)).into()))
+        .collect();
+    let mut out = ShapeDeltas::default();
+    for (v, cp) in control_point_of_vertex.iter().enumerate() {
+        if let Some(d) = by_point.get(cp) {
+            out.vertices.push(v as u32);
+            out.offsets.extend_from_slice(d);
+        }
+    }
+    out
 }
 
 /// The renderable view of one FBX: per-mesh vertex buffers in uprighted world space, bone
@@ -558,6 +643,17 @@ pub struct SceneView {
     manifest: String,
     meshes: Vec<MeshBuffers>,
     textures: Vec<Vec<u8>>,
+    /// Blendshape channels in manifest order, kept as the file's sparse control-point deltas.
+    /// Expanding them all onto the vertices would be channels × vertices, so that happens per
+    /// request in [`SceneView::blendshape_deltas`].
+    shapes: Vec<Shape>,
+}
+
+/// One channel's sparse deltas and the exported mesh they apply to.
+struct Shape {
+    mesh: Option<usize>,
+    indexes: Vec<u32>,
+    deltas: Vec<[f32; 3]>,
 }
 
 impl SceneView {
@@ -608,12 +704,13 @@ impl SceneView {
             for &p in &world {
                 grow(Vec3::from(p));
             }
-            let normals: Vec<[f32; 3]> = match &m.normals {
-                Some(n) if n.len() == m.positions.len() => n
+            let file_normals = m.normals.as_ref().filter(|n| n.len() == m.positions.len());
+            let normals: Vec<[f32; 3]> = match file_normals {
+                Some(n) => n
                     .iter()
                     .map(|&n| place.rotate(Vec3::from(n)).normalize_or_zero().into())
                     .collect(),
-                _ => compute_normals(&world, &m.indices),
+                None => compute_normals(&world, &m.indices),
             };
             let uvs: Vec<f32> = m
                 .uvs
@@ -635,6 +732,9 @@ impl SceneView {
                 triangle_materials: m.material_of_triangle.clone(),
                 skin_indices,
                 skin_weights,
+                control_point_of_vertex: m.control_point_of_vertex.clone(),
+                has_file_normals: file_normals.is_some(),
+                place,
             });
             manifest_meshes.push(ManifestMesh {
                 index,
@@ -682,18 +782,22 @@ impl SceneView {
             .enumerate()
             .map(|(i, m)| (m.model_id, i))
             .collect();
-        let blendshapes = scene
-            .blendshape_channels()
-            .into_iter()
-            .map(|c| ManifestBlendshape {
-                group: classify_blendshape(&c.name),
-                mesh: c
-                    .geometry_id
-                    .and_then(|g| scene.parent_of(g))
-                    .and_then(|m| mesh_of_model.get(&m).copied()),
-                name: c.name,
-            })
-            .collect();
+        let mut blendshapes = Vec::new();
+        let mut shapes = Vec::new();
+        for t in doc.morph_targets() {
+            let mesh = t.model_id.and_then(|m| mesh_of_model.get(&m).copied());
+            blendshapes.push(ManifestBlendshape {
+                group: classify_blendshape(&t.name),
+                mesh,
+                name: t.name,
+                control_points: t.indexes.len(),
+            });
+            shapes.push(Shape {
+                mesh,
+                indexes: t.indexes,
+                deltas: t.deltas,
+            });
+        }
 
         let materials = table
             .entries
@@ -729,6 +833,7 @@ impl SceneView {
             manifest: serde_json::to_string(&manifest)?,
             meshes,
             textures: table.textures,
+            shapes,
         })
     }
 
@@ -841,6 +946,34 @@ impl SceneView {
         self.mesh(mesh)
             .map(|m| m.skin_weights.clone())
             .unwrap_or_default()
+    }
+
+    /// Which vertices share a normal, as one group id per vertex: the page re-derives normals
+    /// from these after moving vertices. Vertices are emitted per triangle corner, so with file
+    /// normals the group is the source control point; without them the mesh is shaded flat and
+    /// the result is empty ⇒ every triangle on its own.
+    pub fn normal_groups(&self, mesh: u32) -> Vec<u32> {
+        self.mesh(mesh)
+            .filter(|m| m.has_file_normals)
+            .map(|m| m.control_point_of_vertex.clone())
+            .unwrap_or_default()
+    }
+
+    /// The vertices blendshape `channel` (index into `manifest.blendshapes`) moves, computed on
+    /// demand. Empty when the channel is unknown, unresolved, or moves nothing.
+    pub fn blendshape_deltas(&self, channel: u32) -> ShapeDeltas {
+        let Some(shape) = self.shapes.get(channel as usize) else {
+            return ShapeDeltas::default();
+        };
+        let Some(mesh) = shape.mesh.and_then(|i| self.meshes.get(i)) else {
+            return ShapeDeltas::default();
+        };
+        expand_deltas(
+            &shape.indexes,
+            &shape.deltas,
+            &mesh.control_point_of_vertex,
+            mesh.place,
+        )
     }
 
     /// Embedded image bytes of a material's texture, or empty.

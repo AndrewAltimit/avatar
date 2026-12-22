@@ -10,7 +10,7 @@ use crate::cmd::emit_report;
 
 #[derive(Args, Debug)]
 pub struct LintArgs {
-    /// Path to a Unity project (or any path inside one).
+    /// Path to a Unity project (or any path inside one), or a `.unitypackage`.
     path: PathBuf,
     /// Emit a machine-readable JSON report instead of human-readable text.
     #[arg(long)]
@@ -26,7 +26,7 @@ pub struct LintArgs {
 /// Lint a project. Returns a failure exit code when the report has errors (or warnings, with
 /// `--deny-warnings`) so the command can gate CI.
 pub fn lint(args: &LintArgs) -> Result<ExitCode> {
-    let report = avatar_lint::run(&args.path)?;
+    let report = crate::project_input::lint(&args.path)?;
 
     let text = if args.json {
         serde_json::to_string_pretty(&report)?

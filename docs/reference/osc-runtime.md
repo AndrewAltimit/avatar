@@ -149,7 +149,9 @@ full Vive-touchpad sweep) or a weight range stuck at `0.000..0.000` localizes a 
 the input/binding side in one session; healthy rows mean the animator is receiving everything
 and the FX layer is at fault. `avatar osc capture [--seconds N] [-o events.jsonl] [--json]`
 echoes updates live, appends raw events as JSON lines as they arrive (a cut-short session keeps
-its data), and prints the summary when the clock runs out.
+its data), and prints the summary when the clock runs out. An existing log is continued, never
+replaced: the new session's timestamps carry on from the last one in the file, so `osc replay` sees
+one timeline.
 
 Both capture front-ends **advertise themselves over OSCQuery** (`avatar_osc::oscquery`,
 `--no-advertise` to opt out): a hand-built mDNS responder answers `PTR _oscjson._tcp.local`
@@ -167,7 +169,7 @@ The same logic ships as a **standalone, dependency-slim binary** `avatar-gesture
 (`crates/osc/src/bin/gesture_capture.rs`, `[[bin]]` in the crate) precisely so it cross-compiles
 to a double-clickable Windows `.exe` (`cargo build -p avatar-osc --bins --release --target
 x86_64-pc-windows-gnu`) for capture sessions on the machine that actually runs VRChat: it takes
-`[seconds] [port]` positionally, writes `gesture-capture.jsonl` beside itself, and waits for
+`[seconds] [port]` positionally, appends to `gesture-capture.jsonl` beside itself, and waits for
 Enter before closing so the table survives a double-click launch.
 
 ## Offline controller replay (`avatar osc replay`)

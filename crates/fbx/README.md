@@ -18,14 +18,20 @@ clear error — re-export as binary.
 
 ## Key API
 
-- `FbxScene` — the read view: `load(path)`, `models()`, `object(id)`, `children_of(id)`,
+- `FbxScene` — the read view: `load(path)` / `from_bytes` / `from_reader`, which skip geometry and
+  embedded textures instead of decoding them (milliseconds on a file `FbxDocument` takes seconds to
+  load); a file whose arrays are corrupt therefore still loads here. `models()`, `object(id)`, `children_of(id)`,
   `parent_of(id)`, `blendshape_channels()` (the morph-channel names Unity imports as blendshapes,
   each traced to its mesh), plus `global_settings`, `objects`, `connections`.
+- `count_triangles(reader, name)` — the total over `FbxDocument::meshes()`, decoding only the polygon
+  indices.
 - `FbxDocument` — the writable document: `load(path)` / `from_bytes(&[u8])`, `scene()` (recomputed
   read view), `meshes()` (every mesh's geometry + skin binding as `avatar_mesh::RawMesh`),
   `geometry_of_model(model_id)`, `blendshape_target_indexes(channel)` (the control points a morph
   channel deforms — join with `meshes()` for "which material slots does this blendshape touch";
-  backs `avatar fbx blendshapes`), and id-addressed mutators `rename_object`, `reparent_object`,
+  backs `avatar fbx blendshapes`), `morph_targets()` (every channel's sparse control-point deltas as
+  `MorphTarget`s; of a progressive channel only the full-weight shape, malformed entries skipped),
+  and id-addressed mutators `rename_object`, `reparent_object`,
   `set_global_setting_f64/i32`, `scale_object`, `set_polygon_materials` (per-polygon material-slot
   reassignment — backs `avatar fbx reslot`), then `to_bytes()` / `write(path)`.
 - `FbxObject`, `Connection`, `GlobalSettings`, `LocalTransform` — the typed pieces of the scene.

@@ -21,7 +21,7 @@ VRChat upload step is not. For what's built and the roadmap, see [Status](#statu
 | [`docs/README.md`](docs/README.md) | Index of the `docs/` directory. |
 | [`docs/overview.md`](docs/overview.md) | The layered architecture in brief, with external references. |
 | [`docs/reference/humanoid-bones.md`](docs/reference/humanoid-bones.md) | Unity humanoid bones + VRChat rig requirements. |
-| [`docs/reference/sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md) | Every `avatar lint` rule (`VRC001`–`VRC062`) + encodings. |
+| [`docs/reference/sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md) | Every `avatar lint` rule (`VRC001`–`VRC064`) + encodings. |
 | [`docs/reference/unity-asset.md`](docs/reference/unity-asset.md) | `avatar-unity-asset`: the typed AnimatorController (`.controller`) + AnimationClip (`.anim`) readers the controller/clip lint rules consume. |
 | [`docs/reference/armature-repair.md`](docs/reference/armature-repair.md) | What `avatar armature fix` repairs, and the FBX writer. |
 | [`docs/reference/rig-runtime.md`](docs/reference/rig-runtime.md) | Runtime rig layer: skin/bind extraction, posing + bone-matrix palette, two-bone IK, tracker input. |
@@ -35,7 +35,7 @@ VRChat upload step is not. For what's built and the roadmap, see [Status](#statu
 | [`docs/reference/render.md`](docs/reference/render.md) | `avatar-render` / `avatar render` + `avatar view`: offscreen wgpu preview pipeline, avatar rest-pose render (auto-upright), world-scene render, avatar-dropped-at-spawn-in-world, interactive winit viewer (orbit/zoom/walk) + limits. |
 | [`docs/reference/mcp.md`](docs/reference/mcp.md) | `avatar-mcp` / `avatar mcp serve`: the stdio MCP server exposing the read/diagnose tools to an agent host. |
 | [`docs/reference/testing.md`](docs/reference/testing.md) | The fixture corpus (`fixtures/`) + the `avatar-testkit` golden-snapshot harness: corpus layers, `golden::assert_json`/`redact_roots`, the `UPDATE_GOLDEN` workflow. |
-| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
+| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export + `ProjectChecker` lint/stats) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
 | [`docs/tutorial.md`](docs/tutorial.md) | End-to-end CLI walkthrough (FBX → armature → lint → stats). |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | No-external-contributions policy, then the internal dev reference: build/test/lint, conventions, adding a lint rule or crate. |
 
@@ -132,7 +132,7 @@ The roadmap of record (what each milestone covers, decisions, risks) is [`PLAN.m
 per-subsystem behaviour is in the [documentation map](#documentation-map) above and the per-crate
 READMEs. What exists today, with its doc:
 
-- **Diagnose / lint** — `avatar lint <project>` (SDK3 rules `VRC001`–`VRC062`, incl. animation-clip
+- **Diagnose / lint** — `avatar lint <project>` (SDK3 rules `VRC001`–`VRC064`, incl. animation-clip
   contents, the viseme↔source-FBX cross-check, and Android/hygiene checks;
   [`sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md)); `avatar stats` offline VRChat
   performance ranking ([`performance-stats.md`](docs/reference/performance-stats.md)); `avatar
@@ -199,6 +199,13 @@ CI. See [`PLAN.md`](PLAN.md).
 
 ## Gotchas
 
+- **Lint/stats/vpm never touch `std::fs`.** They read through `avatar_unity_yaml::ProjectSource`, so the
+  same rules run on a project directory, an unextracted `.unitypackage`, and the wasm project checker.
+  A new rule that reads a file must take the `source`.
+- **`FbxDocument` decodes every array (seconds on a real avatar); `FbxScene` skips them.** Don't load a
+  document unless you need geometry or write-back, and don't expect array payloads on a scene.
+- **Report paths always use `/`** (`avatar_unity_yaml::relative`), and archive paths containing `:` are
+  refused: `PathBuf::push("C:")` *replaces* the path on Windows.
 - **Unity GUIDs in test fixtures must contain letters.** A GUID is 32 hex chars; an all-digit
   "guid" is parsed by yaml-rust2 as a *number*, so `as_str()` returns `None` and guid resolution
   silently breaks. Use a guid with letters (e.g. `aaaa…`).

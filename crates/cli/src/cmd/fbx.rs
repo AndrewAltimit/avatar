@@ -705,13 +705,16 @@ pub fn inspect(args: &FileArgs) -> Result<()> {
 
     let gs = &scene.global_settings;
     match gs.unit_scale_factor {
-        Some(s) if (s - 100.0).abs() < 0.001 => {
-            println!("  unit scale     : {s} (cm — matches Unity's 1:1 expectation)")
-        }
-        Some(s) => println!(
-            "  unit scale     : {s}  [!] Unity imports cm (100.0); other values often scale the avatar wrong"
-        ),
-        None => println!("  unit scale     : (unspecified)"),
+        Some(s) => match avatar_armature::unit_name(s) {
+            Some(unit) => {
+                println!("  unit scale     : {s} (cm per unit: {unit}, which Unity converts)")
+            }
+            None => println!(
+                "  unit scale     : {s}  [!] cm per unit, but no standard unit (1 = cm, 100 = m); \
+                 check the avatar's height in Unity"
+            ),
+        },
+        None => println!("  unit scale     : (unspecified; FBX defaults to 1 = centimetres)"),
     }
     match gs.up_axis {
         Some(1) => println!("  up axis        : Y (matches Unity)"),

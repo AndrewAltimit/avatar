@@ -14,17 +14,17 @@
   <div class="hero-meta">
     <span class="pill">22 crates</span>
     <span class="pill">binary FBX read + write</span>
-    <span class="pill">lint rules VRC001&ndash;VRC062</span>
+    <span class="pill">lint rules VRC001&ndash;VRC064</span>
     <span class="pill">M0&ndash;M5 green</span>
     <span class="pill pill-warn">alpha &middot; verify in Unity</span>
   </div>
 </header>
 
 <div class="hint">
-  <strong>New in the inspector:</strong> the in-browser <a href="analyzer.html">Avatar inspector</a> now
-  opens your <code>.fbx</code> in a <strong>3D viewer</strong> with skeleton and skin-weight overlays next
-  to the humanoid rig check and performance rank. It runs the real Rust diagnose graph as WebAssembly
-  &mdash; the file never leaves your machine.
+  <strong>New:</strong> the <a href="project.html">Project checker</a> lints and ranks a dropped
+  <code>.unitypackage</code> or Unity project right in the browser. For a single model, the
+  <a href="analyzer.html">Avatar inspector</a> opens your <code>.fbx</code> in 3D. Both run the real Rust
+  code as WebAssembly &mdash; your files never leave your machine.
 </div>
 
 <section class="doc-section" id="pipeline">
@@ -98,6 +98,12 @@
       <div class="card-title">Inspect in the browser</div>
       <div class="card-body">Drop an FBX: 3D viewer with skeleton and weight overlays, humanoid rig check, performance rank, blendshape inventory. WebAssembly, nothing uploaded.</div>
       <span class="card-cmd">analyzer.html</span>
+    </a>
+    <a class="card" href="project.html">
+      <div class="card-icon" aria-hidden="true">&#9745;</div>
+      <div class="card-title">Check a project in the browser</div>
+      <div class="card-body">Drop a <code>.unitypackage</code> or project folder: every lint rule and each avatar's performance rank, from the same Rust code as the CLI. Nothing uploaded.</div>
+      <span class="card-cmd">project.html</span>
     </a>
     <a class="card" href="reference/armature-repair.html">
       <div class="card-icon" aria-hidden="true">&#9881;</div>

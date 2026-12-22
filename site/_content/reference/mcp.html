@@ -19,10 +19,11 @@
     <code>["mcp", "serve"]</code>.
   </p>
   <p>
-    The handshake is standard MCP: <code>initialize</code> &rarr;
-    (<code>notifications/initialized</code>) &rarr; <code>tools/list</code> &rarr; <code>tools/call</code>.
-    The server echoes the client's requested <code>protocolVersion</code> (default <code>2024-11-05</code>),
-    advertises a <code>tools</code> capability, and answers <code>ping</code> with an empty result.
+    The server implements MCP revision
+    <a href="https://modelcontextprotocol.io/specification/2026-07-28">2026-07-28</a>, which has no handshake:
+    every request names its protocol version in <code>params._meta</code>, and <code>server/discover</code>
+    reports what is supported. Clients that open with the older <code>initialize</code> handshake
+    (<code>2024-11-05</code> through <code>2025-11-25</code>) are served as well.
   </p>
 </section>
 
@@ -39,7 +40,7 @@
     <thead><tr><th>Tool</th><th>Input</th><th>Returns</th></tr></thead>
     <tbody>
       <tr><td><code>avatar_describe</code></td><td><code>path</code> (FBX <strong>or</strong> project)</td><td>Consolidated <code>DescribeReport</code> &mdash; best first call</td></tr>
-      <tr><td><code>avatar_lint</code></td><td><code>path</code> (project)</td><td><code>LintReport</code> (VRC001&ndash;VRC062 diagnostics)</td></tr>
+      <tr><td><code>avatar_lint</code></td><td><code>path</code> (project)</td><td><code>LintReport</code> (VRC001&ndash;VRC064 diagnostics)</td></tr>
       <tr><td><code>avatar_stats</code></td><td><code>path</code> (FBX <strong>or</strong> project)</td><td><code>PerfReport</code> (FBX) or <code>PerfReport[]</code> (project avatars)</td></tr>
       <tr><td><code>avatar_armature_check</code></td><td><code>path</code> (FBX)</td><td><code>ArmatureReport</code> (humanoid-bone mapping + flags)</td></tr>
       <tr><td><code>avatar_fbx_inspect</code></td><td><code>path</code> (FBX)</td><td><code>InspectSummary</code> (structure counts + unit/orientation flags)</td></tr>
@@ -76,9 +77,9 @@
 <section class="doc-section" id="errors">
   <h2>Errors are two-layered</h2>
   <ul>
-    <li>A <strong>protocol</strong> error (malformed JSON, unknown method) comes back as a JSON-RPC
-      <code>error</code> object.</li>
-    <li>A <strong>tool</strong> failure (a bad path, a parse error, an unknown tool name) comes back as a
+    <li>A <strong>protocol</strong> error (malformed JSON, unknown method, unknown tool) comes back as a
+      JSON-RPC <code>error</code> object.</li>
+    <li>A <strong>tool</strong> failure (a bad path, a parse error, missing or mistyped arguments) comes back as a
       <em>successful</em> <code>tools/call</code> result with <code>isError: true</code> and the error text
       as content &mdash; because that text is for the model to read and act on.</li>
   </ul>

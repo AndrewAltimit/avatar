@@ -24,7 +24,10 @@ pub use yaml_rust2::Yaml;
 use yaml_rust2::YamlLoader;
 
 pub mod edit;
-pub use edit::{EditableUnityFile, Scalar, Seg, parse_path};
+pub use edit::{AssetValue, EditableUnityFile, Scalar, Seg, ValueKind, parse_path, quote_scalar};
+
+pub mod source;
+pub use source::{DiskSource, MemorySource, ProjectSource, ReadSeek, par_map};
 
 /// One document within a Unity YAML file.
 #[derive(Debug, Clone)]
@@ -52,10 +55,25 @@ impl UnityDocument {
         self.body["m_Script"]["guid"].as_str()
     }
 
-    /// The `m_Name` of the object, if present.
+    /// The `m_Name` of the object, if present. `None` for a name YAML reads as a number or bool
+    /// (`m_Name: 1`); use [`Self::name_text`] when that matters.
     pub fn name(&self) -> Option<&str> {
         self.body["m_Name"].as_str()
     }
+
+    /// The `m_Name` of the object as text, whatever YAML type it resolved to.
+    pub fn name_text(&self) -> Option<String> {
+        field_text(&self.body, "m_Name")
+    }
+}
+
+/// A document [`UnityFile::parse_reporting`] had to skip because its body isn't valid YAML.
+#[derive(Debug, Clone)]
+pub struct ParseFailure {
+    pub class_id: u32,
+    pub file_id: i64,
+    /// Why, on one line.
+    pub error: String,
 }
 
 /// A parsed Unity YAML file.
@@ -106,14 +124,28 @@ impl UnityFile {
     /// Infallible by construction: the per-document parse error is simply dropped, so there is no
     /// panic path (the previous `.expect(...)` is gone).
     pub fn parse_lossy(text: &str) -> Self {
+        Self::parse_reporting(text).0
+    }
+
+    /// [`Self::parse_lossy`], also returning what was skipped and why.
+    pub fn parse_reporting(text: &str) -> (Self, Vec<ParseFailure>) {
         let mut documents = Vec::new();
+        let mut failures = Vec::new();
         for (header, body_text) in split_documents(text) {
-            // Lossy: an unparseable document yields `Err`, which we drop and continue.
-            if let Ok(Some(doc)) = parse_one(header, &body_text) {
-                documents.push(doc);
+            match parse_one(header, &body_text) {
+                Ok(Some(doc)) => documents.push(doc),
+                Ok(None) => {}
+                Err(e) => {
+                    let (class_id, file_id, _) = parse_header(header).unwrap_or_default();
+                    failures.push(ParseFailure {
+                        class_id,
+                        file_id,
+                        error: e.root_cause().to_string(),
+                    });
+                }
             }
         }
-        UnityFile { documents }
+        (UnityFile { documents }, failures)
     }
 
     /// Iterate documents that are MonoBehaviours.
@@ -151,9 +183,12 @@ fn parse_one(header: &str, body_text: &str) -> Result<Option<UnityDocument>> {
         return Ok(None);
     };
 
-    let (type_name, body) = match doc.as_hash().and_then(|h| h.front()) {
-        Some((k, v)) => (k.as_str().unwrap_or_default().to_string(), v.clone()),
-        None => (String::new(), doc),
+    let (type_name, body) = match doc {
+        Yaml::Hash(mut fields) => match fields.pop_front() {
+            Some((k, v)) => (k.as_str().unwrap_or_default().to_string(), v),
+            None => (String::new(), Yaml::Hash(fields)),
+        },
+        other => (String::new(), other),
     };
 
     Ok(Some(UnityDocument {
@@ -167,6 +202,17 @@ fn parse_one(header: &str, body_text: &str) -> Result<Option<UnityDocument>> {
 
 /// Read the `guid` from a Unity `.meta` file's text, if present.
 pub fn meta_guid(meta_text: &str) -> Option<String> {
+    // Unity always writes `guid: <32 hex>` on its own line near the top. Taking it from there
+    // spares parsing import settings that can run to thousands of lines, for every asset.
+    let line = meta_text.lines().find_map(|l| l.strip_prefix("guid:"));
+    if let Some(guid) = line.map(str::trim)
+        && guid.len() == 32
+        && guid.bytes().all(|b| b.is_ascii_hexdigit())
+        // An all-digit guid is a number to YAML, here as in every reference to it.
+        && guid.bytes().any(|b| b.is_ascii_alphabetic())
+    {
+        return Some(guid.to_string());
+    }
     let docs = YamlLoader::load_from_str(meta_text).ok()?;
     docs.first()?["guid"].as_str().map(str::to_string)
 }
@@ -251,6 +297,22 @@ pub fn field_bool(node: &Yaml, key: &str) -> Option<bool> {
 /// Convenience: read a string field.
 pub fn field_str<'a>(node: &'a Yaml, key: &str) -> Option<&'a str> {
     node[key].as_str()
+}
+
+/// A scalar as text. Unity writes strings unquoted, so an object named `1` or `true` reaches us as
+/// a YAML number or bool. (An integer comes back in canonical form: `007` reads as `7`.)
+pub fn scalar_text(node: &Yaml) -> Option<String> {
+    match node {
+        Yaml::String(s) | Yaml::Real(s) => Some(s.clone()),
+        Yaml::Integer(i) => Some(i.to_string()),
+        Yaml::Boolean(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Convenience: [`scalar_text`] of a field — for names and other free text.
+pub fn field_text(node: &Yaml, key: &str) -> Option<String> {
+    scalar_text(&node[key])
 }
 
 /// Read the `guid` of a `{fileID, guid, type}` reference stored under `key` (a cross-asset
@@ -361,24 +423,44 @@ fn md4(data: &[u8]) -> [u8; 16] {
     out
 }
 
-/// Recursively collect every file under `root` (directories are descended, not emitted). Returns
-/// an empty vec if `root` is unreadable.
+/// Recursively collect every file under `root` (directories are descended, not emitted), in sorted
+/// path order so reports don't depend on the filesystem's enumeration order. Returns an empty vec
+/// if `root` is unreadable.
 pub fn walk_assets(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    walk_into(root, &mut out);
+    walk_into(root, &mut Vec::new(), &mut out);
+    out.sort_unstable();
     out
 }
 
-fn walk_into(dir: &Path, out: &mut Vec<PathBuf>) {
+/// `followed` holds the targets of the links being walked through, so that links leading back to a
+/// directory already on the way here are not followed around in circles.
+fn walk_into(dir: &Path, followed: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            walk_into(&path, out);
-        } else {
-            out.push(path);
+        // The directory listing already carries the type; only a link needs a stat to follow it.
+        match entry.file_type() {
+            Ok(t) if !t.is_symlink() => {
+                if t.is_dir() {
+                    walk_into(&path, followed, out);
+                } else {
+                    out.push(path);
+                }
+            }
+            _ if path.is_dir() => {
+                let (Ok(here), Ok(target)) = (dir.canonicalize(), path.canonicalize()) else {
+                    continue;
+                };
+                if !here.starts_with(&target) && !followed.iter().any(|f| f.starts_with(&target)) {
+                    followed.push(target);
+                    walk_into(&path, followed, out);
+                    followed.pop();
+                }
+            }
+            _ => out.push(path),
         }
     }
 }
@@ -387,27 +469,49 @@ fn walk_into(dir: &Path, out: &mut Vec<PathBuf>) {
 /// to the asset it describes (the `.meta` path with the trailing `.meta` stripped). A
 /// `Foo.fbx.meta` describes `Foo.fbx`; references elsewhere point at it by this guid.
 pub fn build_guid_index(files: &[PathBuf]) -> HashMap<String, PathBuf> {
-    let mut index = HashMap::new();
-    for path in files {
-        if path.extension().is_none_or(|e| e != "meta") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        if let Some(guid) = meta_guid(&text) {
-            index.insert(guid, path.with_extension("")); // strip ".meta"
-        }
-    }
+    build_guid_index_in(&DiskSource, files)
+}
+
+/// [`build_guid_index`] over any [`ProjectSource`].
+pub fn build_guid_index_in(
+    source: &dyn ProjectSource,
+    files: &[PathBuf],
+) -> HashMap<String, PathBuf> {
+    let metas: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "meta"))
+        .collect();
+    par_map(&metas, |path| {
+        let guid = meta_guid(&source.read_text(path)?)?;
+        Some((guid, path.with_extension(""))) // strip ".meta"
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The guid index of a whole project, for resolving references: the assets in `assets` (the walk of
+/// `Assets/`) plus everything under `<root>/Packages/`, where VPM and embedded packages live.
+pub fn build_project_guid_index(
+    source: &dyn ProjectSource,
+    root: &Path,
+    assets: &[PathBuf],
+) -> HashMap<String, PathBuf> {
+    let mut index = build_guid_index_in(source, &source.walk(&root.join("Packages")));
+    index.extend(build_guid_index_in(source, assets));
     index
 }
 
-/// A `path` rendered relative to `root` (falling back to the full path if it isn't under `root`).
+/// A `path` rendered relative to `root` (falling back to the full path if it isn't under `root`),
+/// always with `/` separators — Unity's own asset-path form — so a report is identical on every OS.
 pub fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
+    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    // Only Windows uses `\` as a separator; elsewhere it is a legal file-name character.
+    if cfg!(windows) {
+        rel.replace('\\', "/")
+    } else {
+        rel.into_owned()
+    }
 }
 
 /// The `.meta` sidecar path for an asset (`Foo.png` → `Foo.png.meta`).
@@ -505,6 +609,70 @@ Transform:
         assert_eq!(field_str(&params[0], "name"), Some("VRCEmote"));
         assert_eq!(field_i64(&params[0], "valueType"), Some(0));
         assert_eq!(field_bool(&params[0], "networkSynced"), Some(true));
+    }
+
+    #[test]
+    fn parse_reporting_names_the_skipped_document() {
+        let (file, failures) = UnityFile::parse_reporting(WITH_BAD_DOC);
+        assert_eq!(file.documents.len(), 2);
+        assert_eq!(failures.len(), 1);
+        assert_eq!((failures[0].class_id, failures[0].file_id), (114, 200));
+        assert!(!failures[0].error.is_empty());
+    }
+
+    #[test]
+    fn numeric_and_boolean_names_read_as_text() {
+        let name = |v: &str| {
+            let text = format!("--- !u!1 &1\nGameObject:\n  m_Name: {v}\n");
+            UnityFile::parse(&text).unwrap().documents[0].name_text()
+        };
+        for v in ["1", "-2", "1.50", "true", "Hat"] {
+            assert_eq!(name(v).as_deref(), Some(v));
+        }
+        assert_eq!(name(""), None);
+    }
+
+    /// Junctions on Windows (no privilege needed), symlinks elsewhere.
+    #[test]
+    fn links_leading_back_up_are_not_followed_in_circles() {
+        let root = std::env::temp_dir().join(format!("avatar-walk-{}", std::process::id()));
+        for (dir, link, target) in [
+            ("a", "up", ""),
+            ("a", "up2", ""),
+            ("a", "b", "b"),
+            ("b", "a", "a"),
+        ] {
+            let (dir, target) = (root.join(dir), root.join(target));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::write(dir.join("f.txt"), "").unwrap();
+            let link = dir.join(link);
+            #[cfg(windows)]
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &target])
+                .output()
+                .unwrap()
+                .status
+                .success();
+            #[cfg(not(windows))]
+            let made = std::os::unix::fs::symlink(&target, &link).is_ok();
+            assert!(made);
+        }
+        let found = walk_assets(&root);
+        // Removes the links, not what they lead to.
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(found.contains(&root.join("a").join("f.txt")));
+        assert!(found.contains(&root.join("a").join("b").join("f.txt")));
+        assert!(found.len() < 10, "{found:?}");
+    }
+
+    #[test]
+    fn meta_guid_falls_back_to_yaml() {
+        let guid = "0123456789abcdef0123456789abcdef";
+        let quoted = format!("fileFormatVersion: 2\nguid: '{guid}'\n");
+        assert_eq!(meta_guid(&quoted).as_deref(), Some(guid));
+        assert_eq!(meta_guid("fileFormatVersion: 2\n"), None);
     }
 
     #[test]

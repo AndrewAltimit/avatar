@@ -177,7 +177,7 @@ fn resolves_triangles_and_bones_from_a_project() {
     cleanup.unwrap();
 }
 
-/// A prefab declaring an avatar with one particle system (10/s × 3s = 30 live particles) and a
+/// A prefab declaring an avatar with one particle system (at most 40 particles) and a
 /// two-deep constraint chain (C1 on GO 1000 driven by C2 on GO 1001).
 const PARTICLE_CONSTRAINT_PREFAB: &str = "\
 --- !u!114 &1
@@ -190,7 +190,7 @@ MonoBehaviour:
 --- !u!198 &2
 ParticleSystem:
   InitialModule:
-    maxNumParticles: 1000
+    maxNumParticles: 40
     startLifetime:
       scalar: 3
   EmissionModule:
@@ -202,13 +202,13 @@ Transform:
 --- !u!4 &11
 Transform:
   m_GameObject: {fileID: 1001}
---- !u!324 &20
+--- !u!1773428102 &20
 ParentConstraint:
   m_GameObject: {fileID: 1000}
   m_Sources:
   - sourceTransform: {fileID: 11}
     weight: 1
---- !u!324 &21
+--- !u!1773428102 &21
 ParentConstraint:
   m_GameObject: {fileID: 1001}
   m_Sources: []
@@ -231,8 +231,8 @@ fn resolves_particles_and_constraints_end_to_end() {
     assert_eq!(value("Particle Systems"), Some(1));
     assert_eq!(
         value("Total Particles"),
-        Some(30),
-        "10/s × 3s, under the cap"
+        Some(40),
+        "the system's max particles"
     );
     assert_eq!(value("Constraints"), Some(2));
     assert_eq!(value("Constraint Depth"), Some(2), "C1 <- C2");
@@ -281,4 +281,135 @@ fn flags_unresolved_meshes() {
     );
 
     cleanup.unwrap();
+}
+
+/// Analyze one avatar scene held in memory: a descriptor followed by `body`.
+fn analyze_avatar(body: &str, extra: &[(&str, &[u8])]) -> avatar_stats::PerfReport {
+    let scene = format!(
+        "--- !u!114 &1\nMonoBehaviour:\n  ViewPosition: {{x: 0, y: 1, z: 0}}\n  \
+         baseAnimationLayers: []\n{body}"
+    );
+    let mut source = avatar_unity_yaml::MemorySource::default();
+    source.insert("Assets/Avatar.unity", scene.into_bytes());
+    for (path, bytes) in extra {
+        source.insert(path, bytes.to_vec());
+    }
+    let project = avatar_vpm::UnityProject::load(&source, std::path::Path::new("")).unwrap();
+    avatar_stats::analyze_project_in(&source, &project)
+        .unwrap()
+        .remove(0)
+}
+
+fn value(r: &avatar_stats::PerfReport, name: &str) -> u64 {
+    r.stats.iter().find(|s| s.name == name).unwrap().value
+}
+
+/// An avatar dragged in from an FBX: the renderers and bones live in the FBX, the scene only has a
+/// `PrefabInstance` and stripped placeholders. The report must say what it couldn't see.
+#[test]
+fn nested_instances_are_disclosed() {
+    let nested = "\
+--- !u!1001 &10
+PrefabInstance:
+  m_SourcePrefab: {fileID: 100100000, guid: abcdef0123456789abcdef0123456789, type: 3}
+--- !u!1 &11 stripped
+GameObject:
+  m_PrefabInstance: {fileID: 10}
+--- !u!4 &12 stripped
+Transform:
+  m_PrefabInstance: {fileID: 10}
+--- !u!114 &13
+MonoBehaviour:
+  m_GameObject: {fileID: 11}
+  rootTransform: {fileID: 12}
+  endpointPosition: {x: 0, y: 1, z: 0}
+";
+    let r = analyze_avatar(nested, &[]);
+    assert!(
+        r.not_evaluated[0].starts_with("Contents of 1 nested prefab/model instance"),
+        "{:?}",
+        r.not_evaluated
+    );
+    assert_eq!(value(&r, "PhysBone Components"), 1);
+    assert_eq!(
+        value(&r, "PhysBone Affected Transforms"),
+        0,
+        "unknown, not a childless root with one endpoint"
+    );
+    assert!(
+        r.not_evaluated
+            .iter()
+            .any(|n| n.starts_with("PhysBone transforms of 1"))
+    );
+
+    let plain = analyze_avatar("", &[]);
+    assert!(!plain.not_evaluated.iter().any(|n| n.contains("nested")));
+}
+
+#[test]
+fn particles_contacts_and_raycasts_follow_vrchats_definitions() {
+    let system = |id: u32| {
+        format!(
+            "--- !u!198 &{id}\nParticleSystem:\n  InitialModule: {{maxNumParticles: 100}}\n  \
+             TrailModule: {{enabled: 1}}\n  CollisionModule: {{enabled: 1}}\n"
+        )
+    };
+    let r = analyze_avatar(
+        &(system(20)
+            + &system(21)
+            + "--- !u!120 &22\nLineRenderer: {m_Enabled: 1}\n\
+               --- !u!114 &23\nMonoBehaviour: {collisionTags: [], receiverType: 0, localOnly: 1}\n\
+               --- !u!114 &24\nMonoBehaviour: {collisionTags: [], receiverType: 0, localOnly: 0}\n\
+               --- !u!114 &25\nMonoBehaviour: {raycastDirection: {x: 0}, behaviorOnMiss: 0}\n"),
+        &[],
+    );
+    assert_eq!(value(&r, "Total Particles"), 200);
+    assert_eq!(value(&r, "Particle Trails"), 1, "a flag, not a tally");
+    assert_eq!(value(&r, "Particle Collision"), 1);
+    assert_eq!(value(&r, "Material Slots"), 2 * 2 + 1);
+    assert_eq!(value(&r, "Contacts"), 1, "local-only receivers are free");
+    assert_eq!(value(&r, "Raycasts"), 1);
+}
+
+#[test]
+fn unmeasured_metrics_are_disclosed() {
+    let has = |r: &avatar_stats::PerfReport, n: &str| r.not_evaluated.iter().any(|m| m == n);
+    let r = analyze_avatar("", &[]);
+    for metric in [
+        "Bounds Size",
+        "Face Tracking Operations",
+        "Forwarded Parameters",
+    ] {
+        assert!(has(&r, metric), "{metric}");
+    }
+    assert!(!has(&r, "Total Cloth Vertices"), "no cloth: known to be 0");
+    let r = analyze_avatar("--- !u!183 &2\nCloth: {m_Enabled: 1}\n", &[]);
+    assert!(has(&r, "Total Cloth Vertices"));
+}
+
+#[test]
+fn meshes_in_packages_and_partly_broken_files_are_measured() {
+    let guid = "abcdef0123456789abcdef0123456789";
+    let body = format!(
+        "--- !u!137 &2\nSkinnedMeshRenderer:\n  m_Mesh: {{fileID: 4300000, guid: {guid}, type: 3}}\n\
+         --- !u!114 &3\nMonoBehaviour:\n  text: \"unterminated\n"
+    );
+    let r = analyze_avatar(
+        &body,
+        &[
+            ("Packages/com.example/Body.fbx", &quad_fbx_bytes()),
+            (
+                "Packages/com.example/Body.fbx.meta",
+                format!("guid: {guid}\n").as_bytes(),
+            ),
+        ],
+    );
+    assert_eq!(value(&r, "Triangles"), 2);
+    assert!(
+        r.not_evaluated
+            .iter()
+            .any(|n| n.starts_with("1 object(s) with unparseable YAML")),
+        "{:?}",
+        r.not_evaluated
+    );
 }

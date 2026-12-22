@@ -9,10 +9,11 @@
  * wasm surface used (see crates/web-analyzer):
  *   analyze_fbx(bytes, name) -> JSON report string
  *   sample_fbx()             -> Uint8Array (the testkit synthetic humanoid)
- *   SceneView.load(bytes)    -> { manifest(), positions(i), …, texture(i), free() }
+ *   SceneView.load(bytes)    -> { manifest(), positions(i), …, blendshape_deltas(channel), texture(i), free() }
  * Viewer surface used (js/viewer.js):
  *   createViewer(el) -> { load(sceneView, manifest), highlightBone(i|null),
- *                         onBoneSelect, setMode, setOverlay, screenshot(), dispose() }
+ *                         onBoneSelect, setMode, setOverlay, setMorph(channel, 0..1), focusFace(),
+ *                         screenshot(), dispose() }
  * The report renders even if the viewer module or SceneView fails.
  *
  * The bundle is a build artifact: CI builds it on every Pages deploy. For a
@@ -34,39 +35,6 @@ const RANKS = {
   VeryPoor:  { label: 'Very Poor', cls: 'rank-verypoor' },
 };
 const RANK_ORDER = ['Excellent', 'Good', 'Medium', 'Poor', 'VeryPoor'];
-
-// VRChat performance-rank limits: the value at or below which a metric earns
-// each tier (Excellent / Good / Medium / Poor; above Poor = Very Poor).
-// Transcribed from docs/reference/performance-stats.md ("PC (Windows)" and
-// "Android / Quest" tables) — keep in sync with `Metric::defs` in
-// crates/stats/src/lib.rs. `null` = not ranked on that platform.
-const THRESHOLDS = {
-  'Triangles':                      { pc: [32000, 70000, 70000, 70000], android: [7500, 10000, 15000, 20000] },
-  'Skinned Meshes':                 { pc: [1, 2, 8, 16],                android: [1, 1, 2, 2] },
-  'Basic Meshes':                   { pc: [4, 8, 16, 24],               android: [1, 1, 2, 2] },
-  'Material Slots':                 { pc: [4, 8, 16, 32],               android: [1, 1, 2, 4] },
-  'Bones':                          { pc: [75, 150, 256, 400],          android: [75, 90, 150, 150] },
-  'PhysBone Components':            { pc: [4, 8, 16, 32],               android: [0, 4, 6, 8] },
-  'PhysBone Colliders':             { pc: [4, 8, 16, 32],               android: [0, 4, 8, 16] },
-  'PhysBone Affected Transforms':   { pc: [16, 64, 128, 256],           android: [0, 16, 32, 64] },
-  'PhysBone Collision Check Count': { pc: [32, 128, 256, 512],          android: [0, 16, 32, 64] },
-  'Contacts':                       { pc: [8, 16, 24, 32],              android: [2, 4, 8, 16] },
-  'Particle Systems':               { pc: [0, 4, 8, 16],                android: [0, 0, 0, 2] },
-  'Total Particles':                { pc: [0, 300, 1000, 2500],         android: [0, 0, 0, 200] },
-  'Mesh Particle Polygons':         { pc: [0, 2000, 20000, 50000],      android: [0, 0, 2000, 20000] },
-  'Particle Trails':                { pc: [0, 0, 0, 1],                 android: [0, 0, 0, 1] },
-  'Particle Collision':             { pc: [0, 0, 0, 1],                 android: [0, 0, 0, 1] },
-  'Constraints':                    { pc: [100, 250, 300, 350],         android: [30, 60, 120, 150] },
-  'Constraint Depth':               { pc: [20, 50, 80, 100],            android: [5, 15, 35, 50] },
-  'Lights':                         { pc: [0, 0, 0, 1],                 android: null },
-  'Audio Sources':                  { pc: [1, 4, 8, 8],                 android: null },
-  'Trail Renderers':                { pc: [1, 2, 4, 8],                 android: [0, 0, 0, 1] },
-  'Line Renderers':                 { pc: [1, 2, 4, 8],                 android: [0, 0, 0, 1] },
-  'Cloths':                         { pc: [0, 1, 1, 1],                 android: null },
-  'Physics Colliders':              { pc: [0, 1, 8, 8],                 android: null },
-  'Physics Rigidbodies':            { pc: [0, 1, 8, 8],                 android: null },
-  'Animators':                      { pc: [1, 4, 16, 32],               android: [1, 1, 1, 2] },
-};
 
 // The 25 Unity humanoid slots (crates/armature/src/humanoid.rs `HumanBone::ALL`),
 // grouped for the checklist. Fingers have no slots — they are detected by name.
@@ -243,13 +211,11 @@ function collectIssues(report) {
       'VRChat expects exactly one armature root; extra roots (', h('code', {}, a.armature_roots.join(', ')),
       ') will not follow the avatar and confuse the humanoid mapper.');
   }
-  if (g.unit_scale_factor != null && Math.abs(g.unit_scale_factor - 100) > 1e-6) {
-    push('warn', `Unit scale factor is ${g.unit_scale_factor}, not 100`,
-      'FBX units are centimetres at scale 100 (Unity\'s and Blender\'s convention). Unity applies a ',
-      'file scale of ', h('code', {}, (g.unit_scale_factor / 100).toPrecision(4)),
-      ' on import (or 0.01 with "convert units" off) — the avatar imports at the wrong size, and VRChat\'s ',
-      'eye height / performance checks assume roughly human scale. Re-export with "apply unit scale" or ',
-      'fix the import scale factor in Unity.');
+  if (g.unit_scale_factor != null && !g.unit) {
+    push('warn', `Unit scale factor is ${g.unit_scale_factor}, which is no standard unit`,
+      'It is the size of one file unit in centimetres: 1 is a centimetre and 100 a metre, and Unity converts ',
+      'either. This value suggests an object scale was mixed into the unit, so the avatar may import at an ',
+      'unexpected size. Check its height in Unity, or apply the scale and re-export.');
   }
   if (g.up_axis != null && g.up_axis !== 1) {
     push('info', `Up axis is ${AXIS_NAMES[g.up_axis] ?? g.up_axis}, not Y`,
@@ -582,7 +548,7 @@ function renderPerformance(report) {
 
   const meters = h('div', { class: 'an-meters' });
   for (const m of s.stats) {
-    const t = THRESHOLDS[m.name];
+    const t = report.rank_limits[m.name];
     const card = h('div', { class: 'an-meter-card' });
     card.append(h('div', { class: 'an-meter-head' },
       h('span', { class: 'an-meter-name' }, m.name),
@@ -602,7 +568,7 @@ function renderPerformance(report) {
     h('thead', {}, h('tr', {}, h('th', {}, 'Metric'), h('th', { class: 'an-num' }, 'Value'), h('th', {}, 'PC'), h('th', {}, 'Android'),
       h('th', { class: 'an-num' }, 'PC limits (E / G / M / P)'), h('th', { class: 'an-num' }, 'Android limits'))),
     h('tbody', {}, s.stats.map(m => {
-      const t = THRESHOLDS[m.name];
+      const t = report.rank_limits[m.name];
       return h('tr', {},
         h('td', {}, m.name),
         h('td', { class: 'an-num' }, m.value === m.android_value ? fmt(m.value) : `${fmt(m.value)} / ${fmt(m.android_value)}`),
@@ -955,35 +921,170 @@ function fillMeshes(out, report, ctx) {
 const GROUP_ORDER = ['viseme', 'blink', 'expression', 'other'];
 const GROUP_LABEL = { viseme: 'Visemes', blink: 'Blink', expression: 'Expressions', other: 'Other' };
 
-function renderBlendshapes(report) {
+const VISEME_STEP_MS = 520, VISEME_FADE_MS = 140;
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+// The slider state of the Blendshapes tab, 0..100 per channel, mirrored into the 3D view.
+// `rows[i]` is { input, value, row } for channel i (index into report/manifest blendshapes).
+function makeMorphControls(ctx, all, rows, visemes, dom) {
+  const values = new Float32Array(all.length);
+  const set = (i, v) => {
+    if (values[i] === v) return;
+    values[i] = v;
+    const shown = Math.round(v), { input, value, row } = rows[i];
+    if (input.valueAsNumber !== shown) input.value = shown;
+    value.textContent = `${shown}%`;
+    input.setAttribute('aria-valuetext', `${shown}%`);
+    row.classList.toggle('an-bs-active', v > 0);
+    if (ctx.viewer) ctx.viewer.setMorph(i, v / 100);
+  };
+
+  // Viseme cycling: every present viseme in SDK order, then a rest beat. `run` holds the slider
+  // values the cycle borrowed, put back when it ends.
+  let run = null;
+  let frames = [];
+  const visemeChannels = () => frames.flatMap(f => f ? f.channels : []);
+  const mark = frame => {
+    for (const f of frames) if (f) f.cell.classList.toggle('an-playing', f === frame);
+    dom.now.textContent = frame ? `showing vrc.v_${frame.name}` : '';
+  };
+  const labelPlay = () => { dom.play.textContent = reducedMotion.matches ? 'Next viseme' : run ? 'Stop visemes' : 'Play visemes'; };
+  const begin = () => {
+    run = { raf: 0, step: -1, saved: visemeChannels().map(i => [i, values[i]]) };
+    for (const [i] of run.saved) set(i, 0);
+  };
+  const stop = restore => {
+    if (!run) return;
+    cancelAnimationFrame(run.raf);
+    const { saved } = run;
+    run = null;
+    mark(null);
+    for (const [i, v] of saved) set(i, restore ? v : 0);
+    labelPlay();
+  };
+  const showFrame = (step, k) => {
+    const cur = frames[step % frames.length], prev = step > 0 ? frames[(step - 1) % frames.length] : null;
+    if (prev) for (const i of prev.channels) set(i, 100 * (1 - k));
+    if (cur) for (const i of cur.channels) set(i, 100 * k);
+    if (step !== run.step) {
+      // A slow frame may have skipped the end of an earlier fade.
+      const live = new Set([...(prev ? prev.channels : []), ...(cur ? cur.channels : [])]);
+      for (const i of visemeChannels()) if (!live.has(i)) set(i, 0);
+      run.step = step;
+      mark(cur);
+    }
+  };
+  const play = () => {
+    if (reducedMotion.matches) {      // no motion: each press shows the next one, held still
+      if (!run) begin();
+      if (run.step + 1 >= frames.length - 1) { stop(true); return; }
+      showFrame(run.step + 1, 1);
+      return;
+    }
+    if (run) { stop(true); return; }
+    begin();
+    labelPlay();
+    let t0 = null;
+    const tick = now => {
+      if (!run) return;
+      t0 ??= now;
+      const t = now - t0;
+      showFrame(Math.floor(t / VISEME_STEP_MS), Math.min(1, (t % VISEME_STEP_MS) / VISEME_FADE_MS));
+      run.raf = requestAnimationFrame(tick);
+    };
+    run.raf = requestAnimationFrame(tick);
+  };
+
+  dom.play.addEventListener('click', play);
+  dom.face.addEventListener('click', () => {
+    if (ctx.viewer && ctx.viewer.focusFace()) ctx.viewer.setOverlay('skeleton', false);
+  });
+  dom.reset.addEventListener('click', () => { stop(false); rows.forEach((_, i) => set(i, 0)); });
+  rows.forEach(({ input }, i) => input.addEventListener('input', () => {
+    const v = input.valueAsNumber;
+    stop(true);                       // taking a slider ends the cycle
+    set(i, v);
+  }));
+  const onMotionChange = () => {
+    stop(true);
+    labelPlay();
+    // Announce only the hand-stepped visemes; a running cycle would flood a screen reader.
+    dom.now.setAttribute('aria-live', reducedMotion.matches ? 'polite' : 'off');
+  };
+  reducedMotion.addEventListener('change', onMotionChange);
+  onMotionChange();
+
+  return {
+    /** The 3D view is up ('ready'), or never will be ('unavailable'). */
+    setState(state) {
+      const shapes = ctx.manifest?.blendshapes || [];
+      const usable = i => state === 'ready' && shapes[i]?.mesh != null && shapes[i].control_points > 0;
+      rows.forEach(({ input, row }, i) => {
+        input.disabled = !usable(i);
+        row.title = all[i].name + (state === 'ready' && !usable(i) ? ': moves no vertices in this file' : '');
+      });
+      frames = visemes.map(v => ({ ...v, channels: v.channels.filter(usable) })).filter(v => v.channels.length);
+      dom.play.disabled = !frames.length;
+      dom.reset.disabled = !rows.some((_, i) => usable(i));
+      frames.push(null);
+      dom.face.disabled = state !== 'ready' || !ctx.manifest?.bones?.some(b => b.humanoid === 'Head');
+      labelPlay();
+      dom.hint.textContent = state === 'ready' ? 'Drag a slider to see the shape in the 3D view. Shapes combine.'
+        : 'The 3D preview is unavailable, so shapes can only be listed.';
+    },
+    dispose() {
+      if (run) cancelAnimationFrame(run.raf);
+      run = null;
+      reducedMotion.removeEventListener('change', onMotionChange);
+    },
+  };
+}
+
+function renderBlendshapes(report, ctx) {
   const out = h('div', {});
   const all = report.blendshapes || [];
   if (!all.length) { out.append(h('p', { class: 'an-bs-empty' }, 'No blendshape channels in this file.')); return out; }
 
   // Viseme checklist across every mesh.
-  const present = new Map();
-  for (const b of all) if (b.group === 'viseme') { const k = visemeKey(b.name); if (k && !present.has(k)) present.set(k, b); }
+  const present = new Map(), visemeChannels = new Map();
+  all.forEach((b, i) => {
+    const k = b.group === 'viseme' ? visemeKey(b.name) : null;
+    if (!k) return;
+    if (!present.has(k)) { present.set(k, b); visemeChannels.set(k, []); }
+    visemeChannels.get(k).push(i);   // the same viseme can sit on several meshes (face, teeth)
+  });
+  const visemes = [];
   out.append(h('h3', {}, 'VRChat visemes ', h('span', { class: 'an-tab-count' + (present.size < 15 ? ' an-tab-count-warn' : '') }, `${present.size} / 15`)));
   out.append(h('div', { class: 'an-viseme-grid' }, VISEMES.map(v => {
     const b = present.get(v.toLowerCase());
-    return h('div', { class: 'an-check ' + (b ? 'an-found' : 'an-missing-recommended'), title: b ? `${b.name} on ${b.mesh ?? '?'}` : 'missing' },
+    const cell = h('div', { class: 'an-check ' + (b ? 'an-found' : 'an-missing-recommended'), title: b ? `${b.name} on ${b.mesh ?? '?'}` : 'missing' },
       h('span', { class: 'an-check-mark', 'aria-hidden': 'true' }, b ? '✓' : '○'), h('span', {}, 'vrc.v_' + v));
+    if (b) visemes.push({ name: v, cell, channels: visemeChannels.get(v.toLowerCase()) });
+    return cell;
   })));
   out.append(h('p', { class: 'an-fineprint' }, 'The descriptor\'s viseme blendshape mode expects all fifteen on the face mesh; this is the set ',
     h('code', {}, 'avatar lint'), ' cross-checks against the source FBX.'));
 
   const search = h('input', { type: 'search', placeholder: 'Filter blendshapes…', 'aria-label': 'Filter blendshapes' });
   const counts = h('span', { class: 'an-fineprint' });
-  out.append(h('div', { class: 'an-bs-toolbar' }, search, counts));
+  const play = h('button', { type: 'button', class: 'an-btn an-btn-small an-btn-primary', disabled: true }, 'Play visemes');
+  const reset = h('button', { type: 'button', class: 'an-btn an-btn-small', disabled: true }, 'Reset all');
+  const face = h('button', { type: 'button', class: 'an-btn an-btn-small', disabled: true,
+    title: 'Frame the head in the 3D view and hide the skeleton overlay' }, 'Focus face');
+  const now = h('span', { class: 'an-bs-now' });
+  const hint = h('span', {}, 'Sliders unlock once the 3D preview has loaded.');
+  out.append(h('div', { class: 'an-bs-toolbar' }, play, face, reset, search, counts),
+    h('p', { class: 'an-fineprint' }, hint, ' ', now));
 
+  const rows = [];
   const byMesh = new Map();
-  for (const b of all) {
+  for (const [i, b] of all.entries()) {
     const key = b.mesh || '(unresolved mesh)';
     if (!byMesh.has(key)) byMesh.set(key, new Map());
     const groups = byMesh.get(key);
     const g = b.group || 'other';
     if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(b);
+    groups.get(g).push(i);
   }
   const chips = [];
   const frag = document.createDocumentFragment();
@@ -994,13 +1095,17 @@ function renderBlendshapes(report) {
     for (const g of GROUP_ORDER) {
       const list = groups.get(g); if (!list) continue;
       const listEl = h('div', { class: 'an-bs-list' });
-      for (const b of list) {
-        const chip = h('span', { class: 'an-bs-chip an-bs-' + g, title: g }, b.name);
-        chip._q = b.name.toLowerCase();
+      for (const i of list) {
+        const { name } = all[i], id = `an-bs-${i}`;
+        const input = h('input', { type: 'range', id, min: 0, max: 100, step: 1, value: 0, 'aria-valuetext': '0%', disabled: true });
+        const value = h('span', { class: 'an-bs-value', 'aria-hidden': 'true' }, '0%');
+        const chip = h('div', { class: 'an-bs-slider an-bs-' + g, title: name }, h('label', { for: id }, name), input, value);
+        rows[i] = { input, value, row: chip };
+        chip._q = name.toLowerCase();
         chips.push({ chip, group: null, mesh: meshEl });
         listEl.append(chip);
       }
-      const groupEl = h('div', { class: 'an-bs-group' }, h('div', { class: 'an-bs-group-title' }, `${GROUP_LABEL[g]} · ${list.length}`), listEl);
+      const groupEl = h('div', { class: 'an-bs-group', role: 'group', 'aria-label': `${mesh}: ${GROUP_LABEL[g]}` }, h('div', { class: 'an-bs-group-title' }, `${GROUP_LABEL[g]} · ${list.length}`), listEl);
       for (let i = chips.length - list.length; i < chips.length; i++) chips[i].group = groupEl;
       meshEl.append(groupEl);
     }
@@ -1021,6 +1126,7 @@ function renderBlendshapes(report) {
   };
   search.addEventListener('input', applyFilter);
   applyFilter();
+  ctx.morphs = makeMorphControls(ctx, all, rows, visemes, { play, face, reset, now, hint });
   return out;
 }
 
@@ -1050,7 +1156,7 @@ function renderReport(report, ctx) {
     { id: 'performance', label: 'Performance', body: renderPerformance(report) },
     { id: 'meshes', label: 'Meshes & materials', count: (report.meshes?.length ?? report.fbx.geometries), body: renderMeshes(report, ctx) },
     { id: 'textures', label: 'Textures', count: (report.materials || []).filter(m => m.texture).length || null, body: renderTextures(report, ctx) },
-    { id: 'blendshapes', label: 'Blendshapes', count: report.blendshapes.length, body: renderBlendshapes(report) },
+    { id: 'blendshapes', label: 'Blendshapes', count: report.blendshapes.length, body: renderBlendshapes(report, ctx) },
     { id: 'raw', label: 'Raw JSON', body: renderRaw(report) },
   ]);
   ctx.tabs = tabs;
@@ -1092,7 +1198,7 @@ async function boot() {
   });
 
   const ctx = { viewer: null, sceneView: null, manifest: null, blobUrls: [], rowById: new Map(), tabs: null, report: null, fileName: null,
-    library: new TextureLibrary(), refreshTextures: null, refreshMeshes: null, select(id, from) {}, };
+    library: new TextureLibrary(), refreshTextures: null, refreshMeshes: null, morphs: null, select(id, from) {}, };
   let selectedId = null;
 
   function boneIndexForId(id) {
@@ -1127,6 +1233,7 @@ async function boot() {
   function reset() {
     for (const u of ctx.blobUrls) URL.revokeObjectURL(u);
     ctx.blobUrls = [];
+    if (ctx.morphs) { ctx.morphs.dispose(); ctx.morphs = null; }
     if (ctx.viewer) { try { ctx.viewer.dispose(); } catch (e) { /* ignore */ } ctx.viewer = null; }
     if (ctx.sceneView) { try { ctx.sceneView.free(); } catch (e) { /* ignore */ } ctx.sceneView = null; }
     ctx.manifest = null; ctx._idToIndex = null; ctx.rowById = new Map(); ctx.tabs = null; selectedId = null;
@@ -1134,11 +1241,15 @@ async function boot() {
     results.replaceChildren();
   }
 
+  // Counts loads, so that one overtaken by a newer one stops before creating a second viewer.
+  let latest = 0;
   async function handle(bytes, name, size) {
+    const mine = ++latest;
     reset();
     status.textContent = `Analyzing ${name} (${fmtBytes(size)})…`;
     filebar.hidden = true;
     await new Promise(r => setTimeout(r, 0));  // let the status paint before the synchronous wasm call
+    if (mine !== latest) return;
     let report;
     try {
       report = JSON.parse(wasm.analyze_fbx(bytes, name));
@@ -1173,12 +1284,17 @@ async function boot() {
     if (ctx.sceneView && ctx.manifest) {
       viewerEl.hidden = false;
       await viewerPromise;
+      if (mine !== latest) return;  // the newer load has already freed this one's scene
       if (viewerModule && typeof viewerModule.createViewer === 'function') {
         try {
-          ctx.viewer = viewerModule.createViewer(viewerEl);
-          ctx.viewer.onBoneSelect = idx => ctx.select(idx == null ? null : boneIdForIndex(idx), 'viewer');
+          ctx.viewer = viewerModule.createViewer(viewerEl, {
+            onBoneSelect: idx => ctx.select(idx == null ? null : boneIdForIndex(idx), 'viewer'),
+          });
           ctx.viewer.onTextures = () => onTexturesSettled();
-          ctx.viewer.load(ctx.sceneView, ctx.manifest, { textureLibrary: ctx.library });
+          const viewer = ctx.viewer;
+          const settle = state => { if (ctx.viewer === viewer) ctx.morphs?.setState(state); };
+          viewer.load(ctx.sceneView, ctx.manifest, { textureLibrary: ctx.library })
+            .then(() => settle('ready'), e => { console.warn('viewer load failed', e); settle('unavailable'); });
         } catch (e) {
           console.warn('viewer failed', e);
           ctx.viewer = null;
@@ -1188,9 +1304,14 @@ async function boot() {
         viewerEl.replaceChildren(h('div', { class: 'an-viewer-fallback' }, '3D preview module did not load. The report below is unaffected.'));
       }
     }
+    if (!ctx.viewer) ctx.morphs?.setState('unavailable');
   }
 
-  const handleFile = async file => handle(new Uint8Array(await file.arrayBuffer()), file.name, file.size);
+  const handleFile = async file => {
+    const mine = ++latest;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (mine === latest) await handle(bytes, file.name, file.size);
+  };
 
   // The texture tab's badge + the status line reflect what the viewer resolved.
   function texCounts() {

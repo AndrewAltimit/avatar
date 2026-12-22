@@ -222,7 +222,11 @@ fn info_of_spec(scene: &Scene, file_id: i64, spec: &PhysBoneSpec) -> PhysBoneInf
         ignore: spec
             .ignore_transforms
             .iter()
-            .map(|t| scene.path_of(*t))
+            .filter(|&&t| t != 0) // Unity keeps a slot whose transform was never set or is gone.
+            .map(|&t| match scene.path_of(t) {
+                path if path.is_empty() => format!("&{t}"),
+                path => path,
+            })
             .collect(),
         colliders: spec
             .colliders
@@ -1185,6 +1189,15 @@ mod tests {
         assert_eq!(find(rw.scene(), "Hips/Hair").unwrap(), 900);
         assert_eq!(find(rw.scene(), "900").unwrap(), 900);
         assert!(find(rw.scene(), "Leg").is_err());
+    }
+
+    #[test]
+    fn an_empty_ignore_slot_is_not_listed() {
+        let slots = "  ignoreTransforms:\n  - {fileID: 0}\n  - {fileID: 77}\n";
+        let text = prefab().replace("  ignoreTransforms: []\n", slots);
+        assert!(text.contains(slots));
+        let rw = PrefabRewriter::new(&text).unwrap();
+        assert_eq!(list(rw.scene())[0].ignore, ["&77"]);
     }
 
     #[test]

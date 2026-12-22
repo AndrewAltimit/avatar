@@ -92,6 +92,11 @@ fn skinned_humanoid() -> Vec<u8> {
             },
             Deformer: [90i64, "Shapes\u{0}\u{1}Deformer", "BlendShape"] {},
             Deformer: [91i64, "vrc.v_aa\u{0}\u{1}Deformer", "BlendShapeChannel"] {},
+            Geometry: [95i64, "vrc.v_aa\u{0}\u{1}Geometry", "Shape"] {
+                // Control point 2 is on three triangle corners; 40 doesn't exist.
+                Indexes: [vec![2i32, 40, 5]] {},
+                Vertices: [vec![0.0f64, 0.0, 0.5, 1.0, 1.0, 1.0, 0.0, 0.25, 0.0]] {},
+            },
             Deformer: [92i64, "Blink\u{0}\u{1}Deformer", "BlendShapeChannel"] {},
             Deformer: [93i64, "Smile\u{0}\u{1}Deformer", "BlendShapeChannel"] {},
             Deformer: [94i64, "Fcl_MTH_Custom\u{0}\u{1}Deformer", "BlendShapeChannel"] {},
@@ -130,6 +135,7 @@ fn skinned_humanoid() -> Vec<u8> {
             C: ["OO", 52i64, 40i64] {},
             C: ["OO", 90i64, 20i64] {},
             C: ["OO", 91i64, 90i64] {},
+            C: ["OO", 95i64, 91i64] {},
             C: ["OO", 92i64, 90i64] {},
             C: ["OO", 93i64, 90i64] {},
             C: ["OO", 94i64, 90i64] {},
@@ -189,6 +195,13 @@ fn analyzes_synthetic_humanoid() {
     assert!(json["stats"]["pc_overall"].is_string());
     assert_eq!(json["global_settings"]["up_axis"], 1);
     assert_eq!(json["global_settings"]["unit_scale_factor"], 1.0);
+    assert!(json["global_settings"]["unit"].is_string());
+    // The page draws its rank meters from these, so every ranked metric needs them.
+    for stat in json["stats"]["stats"].as_array().unwrap() {
+        let limits = &json["rank_limits"][stat["name"].as_str().unwrap()];
+        assert_eq!(limits["pc"].as_array().map(Vec::len), Some(4), "{stat}");
+        assert_eq!(limits["android"].is_null(), stat["android"].is_null());
+    }
     assert!(json["global_settings"]["front_axis"].is_null());
     assert_eq!(json["meshes"].as_array().unwrap().len(), 0);
     let tree = json["bone_tree"].as_array().unwrap();
@@ -466,6 +479,72 @@ fn scene_view_exposes_uprighted_buffers() {
     assert!(view.skin_weights(1).iter().all(|&w| w == 0.0));
     // Out-of-range mesh: empty, never a panic.
     assert!(view.positions(9).is_empty());
+}
+
+#[test]
+fn blendshape_deltas_follow_vertices_through_the_upright() {
+    let view = SceneView::from_bytes(&skinned_humanoid()).expect("load");
+    let m: serde_json::Value = serde_json::from_str(&view.manifest()).unwrap();
+    let bs = m["blendshapes"].as_array().unwrap();
+    let channel = bs.iter().position(|b| b["name"] == "vrc.v_aa").unwrap();
+    assert_eq!(bs[channel]["control_points"], 2, "out-of-range one dropped");
+
+    // Authored along +Z, stood up to +Y: file (x,y,z) ↦ (x,z,-y), for offsets as for positions.
+    let d = view.blendshape_deltas(channel as u32);
+    let (verts, offs) = (d.vertices(), d.offsets());
+    assert_eq!(offs.len(), verts.len() * 3);
+    let positions = view.positions(0);
+    let at = |v: usize| [0, 1, 2].map(|k| positions[v * 3 + k]);
+    let near = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+    let mut seen = [0, 0];
+    for (i, &v) in verts.iter().enumerate() {
+        let off = [0, 1, 2].map(|k| offs[i * 3 + k]);
+        if near(at(v as usize), [1.0, 1.0, 0.0]) {
+            assert!(near(off, [0.0, 0.5, 0.0]), "control point 2: {off:?}");
+            seen[0] += 1;
+        } else {
+            assert!(near(at(v as usize), [0.0, 2.0, 0.0]));
+            assert!(near(off, [0.0, 0.0, -0.25]), "control point 5: {off:?}");
+            seen[1] += 1;
+        }
+    }
+    // Every corner sharing the control point moves, so the surface can't tear.
+    let corners = |p| (0..positions.len() / 3).filter(|&v| near(at(v), p)).count();
+    assert_eq!(seen, [corners([1.0, 1.0, 0.0]), corners([0.0, 2.0, 0.0])]);
+    assert!(seen[0] > 1);
+
+    // A channel without a shape, and one that doesn't exist: empty, never a panic.
+    let blink = bs.iter().position(|b| b["name"] == "Blink").unwrap();
+    assert_eq!(bs[blink]["control_points"], 0);
+    assert!(view.blendshape_deltas(blink as u32).vertices().is_empty());
+    assert!(view.blendshape_deltas(999).offsets().is_empty());
+    // No normals in the file ⇒ flat shading ⇒ no shared-normal groups.
+    assert!(view.normal_groups(0).is_empty());
+}
+
+#[test]
+fn delta_expansion_ignores_unused_points_and_keeps_the_last_repeat() {
+    let d = super::expand_deltas(
+        &[7, 1, 1],
+        &[[9.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+        &[0, 1, 2, 1],
+        super::math::Quat::IDENTITY,
+    );
+    assert_eq!(d.vertices(), [1, 3]);
+    assert_eq!(d.offsets(), [2.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+}
+
+#[test]
+fn sample_blendshapes_visibly_move_the_face() {
+    let view = SceneView::from_bytes(&super::sample_fbx()).expect("load sample");
+    let m: serde_json::Value = serde_json::from_str(&view.manifest()).unwrap();
+    for (i, b) in m["blendshapes"].as_array().unwrap().iter().enumerate() {
+        let d = view.blendshape_deltas(i as u32);
+        let largest = d.offsets().iter().fold(0f32, |a, v| a.max(v.abs()));
+        assert!(largest > 0.5, "{} moves {largest} cm", b["name"]);
+    }
+    let nv = view.positions(0).len() / 3;
+    assert_eq!(view.normal_groups(0).len(), nv);
 }
 
 #[test]

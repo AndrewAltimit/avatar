@@ -155,7 +155,7 @@ impl BlendTree {
             e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
             e.kv("m_PrefabInstance", "{fileID: 0}");
             e.kv("m_PrefabAsset", "{fileID: 0}");
-            e.kv("m_Name", &self.name);
+            e.kv_str("m_Name", &self.name);
             if self.children.is_empty() {
                 e.kv("m_Childs", "[]");
             } else {
@@ -165,8 +165,8 @@ impl BlendTree {
                 }
             }
             // `m_BlendParameter` / `m_BlendParameterY` are *string* fields (parameter names).
-            e.kv("m_BlendParameter", &self.blend_parameter);
-            e.kv("m_BlendParameterY", &self.blend_parameter_y);
+            e.kv_str("m_BlendParameter", &self.blend_parameter);
+            e.kv_str("m_BlendParameterY", &self.blend_parameter_y);
             e.kv_i64("m_MinThreshold", 0);
             e.kv_f32("m_MaxThreshold", self.max_threshold());
             e.kv_i64("m_UseAutomaticThresholds", self.automatic_thresholds as i64);
@@ -202,7 +202,7 @@ impl BlendTree {
             e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
             e.kv("m_PrefabInstance", "{fileID: 0}");
             e.kv("m_PrefabAsset", "{fileID: 0}");
-            e.kv("m_Name", &self.name);
+            e.kv_str("m_Name", &self.name);
             e.key("m_ChildStates");
             e.indented(|e| {
                 e.line("- serializedVersion: 1");
@@ -231,7 +231,7 @@ impl BlendTree {
             e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
             e.kv("m_PrefabInstance", "{fileID: 0}");
             e.kv("m_PrefabAsset", "{fileID: 0}");
-            e.kv("m_Name", &self.name);
+            e.kv_str("m_Name", &self.name);
             e.kv("m_Speed", "1");
             e.kv("m_CycleOffset", "0");
             e.kv("m_Transitions", "[]");
@@ -294,7 +294,7 @@ impl BlendTree {
             e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
             e.kv("m_PrefabInstance", "{fileID: 0}");
             e.kv("m_PrefabAsset", "{fileID: 0}");
-            e.kv("m_Name", &self.name);
+            e.kv_str("m_Name", &self.name);
             e.key("m_ChildStates");
             e.indented(|e| {
                 for (id, row) in [(off_state, 0), (on_state, 1)] {
@@ -329,7 +329,7 @@ impl BlendTree {
                 e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
                 e.kv("m_PrefabInstance", "{fileID: 0}");
                 e.kv("m_PrefabAsset", "{fileID: 0}");
-                e.kv("m_Name", name);
+                e.kv_str("m_Name", name);
                 e.kv("m_Speed", "1");
                 e.kv("m_CycleOffset", "0");
                 e.key("m_Transitions");
@@ -371,7 +371,7 @@ impl BlendTree {
                 e.indented(|e| {
                     e.line(&format!("- m_ConditionMode: {mode}"));
                     e.indented(|e| {
-                        e.kv("m_ConditionEvent", gate_parameter);
+                        e.kv_str("m_ConditionEvent", gate_parameter);
                         e.kv_f32("m_EventTreshold", threshold);
                     });
                 });
