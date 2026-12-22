@@ -98,8 +98,14 @@ jobs:
   # real-sample tests self-skip). If the self-hosted runner is down, this still
   # verifies every push.
   ci-hosted:
-    name: Avatar CI (hosted fallback)
-    runs-on: ubuntu-latest
+    name: Avatar CI (hosted fallback, ${{ matrix.os }})
+    # Windows is where Unity and VRChat users run these tools, and it differs in ways Linux can't
+    # show (path separators, drive prefixes, line endings).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     if: github.event_name != 'pull_request'
     steps:

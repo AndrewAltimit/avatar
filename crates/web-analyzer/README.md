@@ -37,6 +37,9 @@ wasm-bindgen exports (the [site contract](../../site/README.md)):
   cluster per bone, `Body`/`Head` material slots, and `vrc.v_aa`/`vrc.v_oh`/`Blink`/`Smile`
   blendshape channels — the page's "try a sample" avatar (`avatar-testkit` is a normal dependency
   here, feature `fbx` only).
+- `class ProjectChecker` — the [Project checker](../../site/_content/project.html) page: `add_file(path,
+  bytes)` / `add_package(bytes)` / `add_sample()`, then `analyze(label)` returns `avatar lint` +
+  `avatar stats` as one JSON report, read through an in-memory `ProjectSource`.
 - `class SceneView` — `static load(bytes)`, `manifest()` (JSON: applied `upright` quaternion,
   `bounds`, `meshes` with material-slot → material index lists, `materials` with sniffed texture
   `mime`, `bones` with world positions / parent index / humanoid slot / influenced-vertex counts,

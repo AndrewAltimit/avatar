@@ -13,6 +13,7 @@ asset locations.
 
 - `UnityProject::discover(start) -> Result<UnityProject>` — walk up from any path to the project root
   and parse its manifest + editor version.
+- `UnityProject::load(source, root)` — the same from any `ProjectSource`, with a known root.
 - `assets_dir()`, `package_version(name)`, `has_avatar_sdk()` — project queries used by the linter.
 - `Package` — one installed VPM package (`name`, `version`, `locked`).
 - `AVATAR_SDK` / `BASE_SDK` — the `com.vrchat.avatars` / `com.vrchat.base` package ids.

@@ -40,6 +40,19 @@ find the prefab or FBX inside a package before committing to a full `extract`. `
 keeps only paths containing the substring (case-insensitive), `--folders` includes folder entries
 (default: files only), `--json` emits the rows as a machine-readable report.
 
+## Checking without extracting
+
+`avatar lint`, `avatar stats` and `avatar describe` (and their MCP tools) take a `.unitypackage`
+directly and read it in memory:
+
+```sh
+avatar lint  avatar.unitypackage
+avatar stats avatar.unitypackage --json
+```
+
+A package carries no VPM manifest, so the missing-SDK warning (`VRC001`) is not raised. Assets the
+exporter left out are reported as missing references, because within the package they are.
+
 ## Extracting — `avatar unitypackage extract -o <dir>`
 
 `extract` reconstructs a normal Unity project tree under the destination: each asset at
@@ -82,8 +95,8 @@ content-conflicting GUIDs (platform-recompressed textures/materials and serializ
 
 ## Notes
 
-- SDK2 avatars surface their age through the rest of the toolchain naturally: `avatar lint` reports
-  `VRC001` (no `com.vrchat.avatars` package) and finds no SDK3 descriptor, and `avatar stats` on the
+- SDK2 avatars surface their age through the rest of the toolchain naturally: `avatar lint` on the
+  extracted project reports `VRC001` (no `com.vrchat.avatars` package) and finds no SDK3 descriptor, and `avatar stats` on the
   project finds no avatar because the prefab carries the SDK2 `VRC_AvatarDescriptor`, not the SDK3
   `VRCAvatarDescriptor`. That is no longer a dead end: `avatar migrate sdk3` consumes exactly this
   extractor's output and rewrites the prefab to SDK3 ([`migrate.md`](migrate.md)). Run

@@ -35,7 +35,7 @@ VRChat upload step is not. For what's built and the roadmap, see [Status](#statu
 | [`docs/reference/render.md`](docs/reference/render.md) | `avatar-render` / `avatar render` + `avatar view`: offscreen wgpu preview pipeline, avatar rest-pose render (auto-upright), world-scene render, avatar-dropped-at-spawn-in-world, interactive winit viewer (orbit/zoom/walk) + limits. |
 | [`docs/reference/mcp.md`](docs/reference/mcp.md) | `avatar-mcp` / `avatar mcp serve`: the stdio MCP server exposing the read/diagnose tools to an agent host. |
 | [`docs/reference/testing.md`](docs/reference/testing.md) | The fixture corpus (`fixtures/`) + the `avatar-testkit` golden-snapshot harness: corpus layers, `golden::assert_json`/`redact_roots`, the `UPDATE_GOLDEN` workflow. |
-| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
+| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export + `ProjectChecker` lint/stats) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
 | [`docs/tutorial.md`](docs/tutorial.md) | End-to-end CLI walkthrough (FBX → armature → lint → stats). |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | No-external-contributions policy, then the internal dev reference: build/test/lint, conventions, adding a lint rule or crate. |
 
@@ -199,6 +199,11 @@ CI. See [`PLAN.md`](PLAN.md).
 
 ## Gotchas
 
+- **Lint/stats/vpm never touch `std::fs`.** They read through `avatar_unity_yaml::ProjectSource`, so the
+  same rules run on a project directory, an unextracted `.unitypackage`, and the wasm project checker.
+  A new rule that reads a file must take the `source`.
+- **Report paths always use `/`** (`avatar_unity_yaml::relative`), and archive paths containing `:` are
+  refused: `PathBuf::push("C:")` *replaces* the path on Windows.
 - **Unity GUIDs in test fixtures must contain letters.** A GUID is 32 hex chars; an all-digit
   "guid" is parsed by yaml-rust2 as a *number*, so `as_str()` returns `None` and guid resolution
   silently breaks. Use a guid with letters (e.g. `aaaa…`).

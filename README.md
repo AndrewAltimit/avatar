@@ -11,7 +11,9 @@ A Rust monorepo of tools for working with **VRChat avatars** (Unity, SDK3 / Avat
 **Docs site:** [andrewaltimit.github.io/avatar](https://andrewaltimit.github.io/avatar/) — including
 an in-browser **[avatar inspector](https://andrewaltimit.github.io/avatar/analyzer.html)** (the Rust
 diagnose graph compiled to WebAssembly: drop an avatar `.fbx`, get the humanoid rig check and
-VRChat performance rank; the file never leaves your machine).
+VRChat performance rank) and a **[project checker](https://andrewaltimit.github.io/avatar/project.html)**
+(drop a `.unitypackage` or Unity project, get the lint report and every avatar's rank). Your files never
+leave your machine.
 
 The goal: bring in an FBX or a Unity avatar project, **diagnose and fix common problems**
 (armature/rig not set up right, broken humanoid mapping, SDK3-noncompliant descriptors),
@@ -63,7 +65,7 @@ format and subsystem references.
 | [`avatar-osc-gestures`](crates/osc-gestures/README.md) | The **analog-gesture daemon** ("Vive advanced controls on any hardware"): controller trigger → `Gesture*`/`Gesture*Weight` over OSC, with deadzone + change detection. Wired to `avatar osc gestures` |
 | [`avatar-mcp`](crates/mcp/README.md) | A domain-agnostic **MCP server** (stdio JSON-RPC): exposes the read/diagnose surface plus text-returning generation tools an agent host can discover + call. Wired to `avatar mcp serve` |
 | [`avatar-cli`](crates/cli/README.md) | The `avatar` binary tying the above together |
-| [`avatar-web-analyzer`](crates/web-analyzer/README.md) | The **WebAssembly** bundle behind the docs site's in-browser avatar inspector: the same fbx + armature + stats diagnose graph plus a `SceneView` geometry/skin/bone export for the 3D viewer, run client-side |
+| [`avatar-web-analyzer`](crates/web-analyzer/README.md) | The **WebAssembly** bundle behind the docs site's in-browser avatar inspector: the same fbx + armature + stats diagnose graph plus a `SceneView` geometry/skin/bone export for the 3D viewer, and the project checker (lint + stats), run client-side |
 | [`avatar-testkit`](crates/testkit/README.md) | Test-only (`publish = false`): the golden-snapshot harness + in-code synthetic-FBX builders behind the workspace's fixture corpus |
 
 The asset-generation crate is driven by `avatar anim-gen`, the composite `avatar toggle`, and the

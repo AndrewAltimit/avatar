@@ -21,6 +21,8 @@ can't find a declaration for, which another tool may generate at build time).
 ## Key API
 
 - `run(path) -> Result<LintReport>` — discover + lint a project.
+- `run_in(source, project)` — the same over any `ProjectSource`; `run_loose(source, label)` lints a
+  set of files with no project around them (a `.unitypackage`), without the missing-SDK warning.
 - `LintReport` — counts + `diagnostics`, with `error_count()` / `warn_count()`.
 - `Diagnostic` (code, `Severity`, message, file, hint) and `Severity` (Error / Warn / Info).
 
