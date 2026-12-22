@@ -17,7 +17,7 @@
   /* Rank tiers ride the site's semantic status tokens so they re-theme with
      it; only `poor` (a distinct orange between warn and error) is ours. */
   --an-rank-excellent: var(--ok);
-  --an-rank-good:      var(--accent);
+  --an-rank-good:      var(--info);   /* --accent is the same colour as --ok */
   --an-rank-medium:    var(--warn);
   --an-rank-poor:      #d0895a;
   --an-rank-verypoor:  var(--error);
