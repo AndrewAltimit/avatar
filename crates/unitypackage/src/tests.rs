@@ -292,8 +292,29 @@ fn rejects_absolute_and_drive_letter_paths_on_extract() {
     assert_eq!(report.files_written, 1);
     assert_eq!(report.skipped_unsafe.len(), 2);
     assert!(dir.join("Assets/keep.txt").is_file());
-    assert!(!dir.join("C:").exists());
+    // (No `!dir.join("C:").exists()` check: on Windows that join *is* the drive, which exists.)
+    let written: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().collect();
+    assert_eq!(written.len(), 1, "only Assets/ may be created: {written:?}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn safe_join_rejects_a_drive_prefix_in_any_segment() {
+    // `PathBuf::push("C:")` *replaces* the path on Windows, so a drive hidden mid-path would
+    // escape the destination; `name:stream` would write an NTFS alternate data stream.
+    let base = Path::new("dest");
+    for hostile in [
+        "Assets/C:/evil.dll",
+        "Assets\\c:\\evil.dll",
+        "Assets/D:evil",
+        "Assets/a.txt:ads",
+    ] {
+        assert_eq!(safe_join(base, hostile), None, "{hostile}");
+    }
+    assert_eq!(
+        safe_join(base, "Assets/./ok.txt"),
+        Some(base.join("Assets").join("ok.txt"))
+    );
 }
 
 #[test]

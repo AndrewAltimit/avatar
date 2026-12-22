@@ -81,8 +81,8 @@ pub fn redact(value: &mut Value, from: &str, to: &str) {
     }
 }
 
-/// Scrub the absolute workspace-root prefix (and its canonicalized form) from `value`, replacing it
-/// with the stable placeholder `<ROOT>`. Reports carry absolute paths (`project_root`, a report's
+/// Scrub the absolute workspace-root prefix (its canonicalized and `/`-separated forms too) from
+/// `value`, replacing it with the stable placeholder `<ROOT>`. Reports carry absolute paths (`project_root`, a report's
 /// `source`); this makes the snapshot identical on every machine.
 pub fn redact_roots(value: &mut Value) {
     let root = crate::workspace_root();
@@ -90,7 +90,21 @@ pub fn redact_roots(value: &mut Value) {
     if let Ok(canon) = root.canonicalize() {
         redact(value, &canon.to_string_lossy(), "<ROOT>");
     }
-    redact(value, &root.to_string_lossy(), "<ROOT>");
+    let root = root.to_string_lossy();
+    redact(value, &root, "<ROOT>");
+    // Some reports normalize Windows paths to `/` before serializing.
+    redact(value, &root.replace('\\', "/"), "<ROOT>");
+    normalize_redacted(value);
+}
+
+/// The tail of a redacted absolute path still carries the host's separator; snapshot it as `/`.
+fn normalize_redacted(value: &mut Value) {
+    match value {
+        Value::String(s) if s.starts_with("<ROOT>") => *s = s.replace('\\', "/"),
+        Value::Array(items) => items.iter_mut().for_each(normalize_redacted),
+        Value::Object(map) => map.values_mut().for_each(normalize_redacted),
+        _ => {}
+    }
 }
 
 /// A line-oriented diff message pointing at the first divergence. Kept dependency-free and small;

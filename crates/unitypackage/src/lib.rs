@@ -513,18 +513,17 @@ fn parse_pathname(bytes: &[u8]) -> String {
 }
 
 /// Join `rel` onto `base`, refusing anything that is not a clean project-relative path: absolute
-/// POSIX paths, Windows drive letters (`C:/…`) or UNC roots (`//…`), and `..` traversal. Returns
-/// `None` if unsafe. Normalizes Windows-style `\` separators. Drive-letter rejection matters on
-/// non-Windows hosts, where `Path::components` treats `C:` as a normal segment — old SDK exports
-/// sometimes leak absolute paths to bundled editor DLLs that are not project assets at all.
+/// POSIX paths, UNC roots (`//…`), `..` traversal, and a `:` in **any** segment. Returns `None` if
+/// unsafe. Normalizes Windows-style `\` separators.
+///
+/// The colon rule covers drive letters wherever they appear, on every host. A leading `C:/…` leaks
+/// out of old SDK exports (bundled editor DLLs); a buried one (`Assets/C:/x`) is an attack — it
+/// parses as a normal component, but `PathBuf::push("C:")` *replaces* the path on Windows, escaping
+/// `base`. It also rejects `name:stream`, an NTFS alternate data stream. Unity forbids `:` in asset
+/// names, so no legitimate asset is lost.
 fn safe_join(base: &Path, rel: &str) -> Option<PathBuf> {
     let normalized = rel.replace('\\', "/");
-    // Drive-letter prefix (`C:` / `c:/...`) — reject regardless of host OS path parsing.
-    let first_seg = normalized.split('/').next().unwrap_or("");
-    if first_seg.len() == 2
-        && first_seg.as_bytes()[0].is_ascii_alphabetic()
-        && first_seg.as_bytes()[1] == b':'
-    {
+    if normalized.contains(':') {
         return None;
     }
     let candidate = Path::new(&normalized);

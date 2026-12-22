@@ -402,12 +402,16 @@ pub fn build_guid_index(files: &[PathBuf]) -> HashMap<String, PathBuf> {
     index
 }
 
-/// A `path` rendered relative to `root` (falling back to the full path if it isn't under `root`).
+/// A `path` rendered relative to `root` (falling back to the full path if it isn't under `root`),
+/// always with `/` separators — Unity's own asset-path form — so a report is identical on every OS.
 pub fn relative(root: &Path, path: &Path) -> String {
-    path.strip_prefix(root)
-        .unwrap_or(path)
-        .display()
-        .to_string()
+    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy();
+    // Only Windows uses `\` as a separator; elsewhere it is a legal file-name character.
+    if cfg!(windows) {
+        rel.replace('\\', "/")
+    } else {
+        rel.into_owned()
+    }
 }
 
 /// The `.meta` sidecar path for an asset (`Foo.png` → `Foo.png.meta`).
