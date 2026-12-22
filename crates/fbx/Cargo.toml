@@ -12,3 +12,6 @@ path = "src/lib.rs"
 anyhow.workspace = true
 fbxcel = { version = "0.9", features = ["tree", "writer"] }
 avatar-mesh = { path = "../mesh" }
+
+[dev-dependencies]
+avatar-testkit = { path = "../testkit", features = ["fbx"] }

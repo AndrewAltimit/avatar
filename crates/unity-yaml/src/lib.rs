@@ -154,9 +154,12 @@ fn parse_one(header: &str, body_text: &str) -> Result<Option<UnityDocument>> {
         return Ok(None);
     };
 
-    let (type_name, body) = match doc.as_hash().and_then(|h| h.front()) {
-        Some((k, v)) => (k.as_str().unwrap_or_default().to_string(), v.clone()),
-        None => (String::new(), doc),
+    let (type_name, body) = match doc {
+        Yaml::Hash(mut fields) => match fields.pop_front() {
+            Some((k, v)) => (k.as_str().unwrap_or_default().to_string(), v),
+            None => (String::new(), Yaml::Hash(fields)),
+        },
+        other => (String::new(), other),
     };
 
     Ok(Some(UnityDocument {
@@ -170,6 +173,16 @@ fn parse_one(header: &str, body_text: &str) -> Result<Option<UnityDocument>> {
 
 /// Read the `guid` from a Unity `.meta` file's text, if present.
 pub fn meta_guid(meta_text: &str) -> Option<String> {
+    // Every project scan does this for every asset, and an importer's settings can run to thousands
+    // of lines, so take the one line Unity writes and parse the document only if it looks different.
+    let line = meta_text.lines().find_map(|l| l.strip_prefix("guid: "));
+    if let Some(guid) = line.map(str::trim_end)
+        && guid.len() == 32
+        && guid.bytes().all(|b| b.is_ascii_hexdigit())
+        && guid.bytes().any(|b| b.is_ascii_alphabetic())
+    {
+        return Some(guid.to_string());
+    }
     let docs = YamlLoader::load_from_str(meta_text).ok()?;
     docs.first()?["guid"].as_str().map(str::to_string)
 }

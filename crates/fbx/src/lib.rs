@@ -17,6 +17,7 @@
 
 mod mesh;
 mod morph;
+mod skim;
 
 use std::fs::File;
 use std::io::{BufReader, Cursor};
@@ -30,6 +31,7 @@ use fbxcel::tree::v7400::{NodeHandle, NodeId, Tree};
 use fbxcel::writer::v7400::binary::{FbxFooter, Writer};
 
 pub use morph::MorphTarget;
+pub use skim::count_triangles;
 
 /// A connection between two FBX objects. FBX connections point child -> parent.
 #[derive(Debug, Clone)]
@@ -108,14 +110,12 @@ pub struct FbxScene {
 impl FbxScene {
     /// Load and parse a binary FBX file.
     pub fn load(path: &Path) -> Result<Self> {
-        let (version, tree) = load_tree(path)?;
-        Ok(Self::from_tree_ref(&tree, fbx_version_to_u32(version)))
+        Self::from_reader(open_fbx(path)?, &path.display().to_string())
     }
 
     /// Parse a binary FBX scene from an in-memory byte buffer.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let (version, tree) = parse_tree(Cursor::new(bytes), "<bytes>")?;
-        Ok(Self::from_tree_ref(&tree, fbx_version_to_u32(version)))
+        Self::from_reader(Cursor::new(bytes), "<bytes>")
     }
 
     /// Build the flattened read view (objects, connections, settings) from an already-parsed tree.
@@ -207,6 +207,9 @@ pub struct BlendshapeChannel {
 /// file bails with a clean error instead of degrading into unbounded memory use during traversal.
 const MAX_NODE_DEPTH: usize = 1024;
 
+const UNSUPPORTED_VERSION: &str = "unsupported FBX tree version; only FBX 7.x binary files are \
+     supported (re-export as binary FBX if this is an ASCII file)";
+
 /// Parse a seekable reader into a versioned node tree.
 fn parse_tree<R: std::io::Read + std::io::Seek>(
     reader: R,
@@ -217,10 +220,7 @@ fn parse_tree<R: std::io::Read + std::io::Seek>(
             check_depth(&tree, src)?;
             Ok((version, tree))
         }
-        _ => bail!(
-            "unsupported FBX tree version; only FBX 7.x binary files are supported \
-             (re-export as binary FBX if this is an ASCII file)"
-        ),
+        _ => bail!(UNSUPPORTED_VERSION),
     }
 }
 
@@ -246,6 +246,10 @@ fn check_depth(tree: &Tree, src: &str) -> Result<()> {
 
 /// Load and parse a binary FBX file into a versioned node tree.
 fn load_tree(path: &Path) -> Result<(FbxVersion, Tree)> {
+    parse_tree(open_fbx(path)?, &path.display().to_string())
+}
+
+fn open_fbx(path: &Path) -> Result<BufReader<File>> {
     // Distinguish the common, recoverable mistakes up front so the error tells the caller (or an
     // agent) what to fix, rather than surfacing a bare "No such file or directory (os error 2)" or a
     // mid-parse "bad magic" from trying to read a directory as a binary FBX.
@@ -263,7 +267,7 @@ fn load_tree(path: &Path) -> Result<(FbxVersion, Tree)> {
         );
     }
     let file = File::open(path).with_context(|| format!("opening FBX file {}", path.display()))?;
-    parse_tree(BufReader::new(file), &path.display().to_string())
+    Ok(BufReader::new(file))
 }
 
 /// Collapse an `FbxVersion` to the `major*1000 + minor*100` form used by the read view.

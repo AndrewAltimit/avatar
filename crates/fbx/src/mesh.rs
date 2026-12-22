@@ -85,9 +85,9 @@ pub(crate) fn object_node_index(root: &NodeHandle) -> HashMap<i64, NodeId> {
 }
 
 /// Result of triangulating one geometry: emitted vertices plus the index maps a skinner needs.
-struct Triangulated {
+pub(crate) struct Triangulated {
     positions: Vec<[f32; 3]>,
-    indices: Vec<u32>,
+    pub(crate) indices: Vec<u32>,
     /// Source control-point index per emitted vertex (for attaching skin weights).
     control_point_of_vertex: Vec<u32>,
     /// Source polygon-vertex position (index into `PolygonVertexIndex`) per emitted vertex —
@@ -102,7 +102,7 @@ struct Triangulated {
 /// polygon ends at a negative entry whose true index is `!raw` (one's-complement). Emits an
 /// un-indexed triangle soup (every triangle vertex is a distinct emitted vertex) — simple, and it
 /// makes per-polygon-vertex normals/UVs map 1:1.
-fn triangulate(vertices: &[f64], pvi: &[i32]) -> Triangulated {
+pub(crate) fn triangulate(vertices: &[f64], pvi: &[i32]) -> Triangulated {
     let mut positions = Vec::new();
     let mut indices = Vec::new();
     let mut cp_of_vertex = Vec::new();
