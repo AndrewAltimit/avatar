@@ -36,39 +36,6 @@ const RANKS = {
 };
 const RANK_ORDER = ['Excellent', 'Good', 'Medium', 'Poor', 'VeryPoor'];
 
-// VRChat performance-rank limits: the value at or below which a metric earns
-// each tier (Excellent / Good / Medium / Poor; above Poor = Very Poor).
-// Transcribed from docs/reference/performance-stats.md ("PC (Windows)" and
-// "Android / Quest" tables) — keep in sync with `Metric::defs` in
-// crates/stats/src/lib.rs. `null` = not ranked on that platform.
-const THRESHOLDS = {
-  'Triangles':                      { pc: [32000, 70000, 70000, 70000], android: [7500, 10000, 15000, 20000] },
-  'Skinned Meshes':                 { pc: [1, 2, 8, 16],                android: [1, 1, 2, 2] },
-  'Basic Meshes':                   { pc: [4, 8, 16, 24],               android: [1, 1, 2, 2] },
-  'Material Slots':                 { pc: [4, 8, 16, 32],               android: [1, 1, 2, 4] },
-  'Bones':                          { pc: [75, 150, 256, 400],          android: [75, 90, 150, 150] },
-  'PhysBone Components':            { pc: [4, 8, 16, 32],               android: [0, 4, 6, 8] },
-  'PhysBone Colliders':             { pc: [4, 8, 16, 32],               android: [0, 4, 8, 16] },
-  'PhysBone Affected Transforms':   { pc: [16, 64, 128, 256],           android: [0, 16, 32, 64] },
-  'PhysBone Collision Check Count': { pc: [32, 128, 256, 512],          android: [0, 16, 32, 64] },
-  'Contacts':                       { pc: [8, 16, 24, 32],              android: [2, 4, 8, 16] },
-  'Particle Systems':               { pc: [0, 4, 8, 16],                android: [0, 0, 0, 2] },
-  'Total Particles':                { pc: [0, 300, 1000, 2500],         android: [0, 0, 0, 200] },
-  'Mesh Particle Polygons':         { pc: [0, 2000, 20000, 50000],      android: [0, 0, 2000, 20000] },
-  'Particle Trails':                { pc: [0, 0, 0, 1],                 android: [0, 0, 0, 1] },
-  'Particle Collision':             { pc: [0, 0, 0, 1],                 android: [0, 0, 0, 1] },
-  'Constraints':                    { pc: [100, 250, 300, 350],         android: [30, 60, 120, 150] },
-  'Constraint Depth':               { pc: [20, 50, 80, 100],            android: [5, 15, 35, 50] },
-  'Lights':                         { pc: [0, 0, 0, 1],                 android: null },
-  'Audio Sources':                  { pc: [1, 4, 8, 8],                 android: null },
-  'Trail Renderers':                { pc: [1, 2, 4, 8],                 android: [0, 0, 0, 1] },
-  'Line Renderers':                 { pc: [1, 2, 4, 8],                 android: [0, 0, 0, 1] },
-  'Cloths':                         { pc: [0, 1, 1, 1],                 android: null },
-  'Physics Colliders':              { pc: [0, 1, 8, 8],                 android: null },
-  'Physics Rigidbodies':            { pc: [0, 1, 8, 8],                 android: null },
-  'Animators':                      { pc: [1, 4, 16, 32],               android: [1, 1, 1, 2] },
-};
-
 // The 25 Unity humanoid slots (crates/armature/src/humanoid.rs `HumanBone::ALL`),
 // grouped for the checklist. Fingers have no slots — they are detected by name.
 const HUMANOID_GROUPS = [
@@ -581,7 +548,7 @@ function renderPerformance(report) {
 
   const meters = h('div', { class: 'an-meters' });
   for (const m of s.stats) {
-    const t = THRESHOLDS[m.name];
+    const t = report.rank_limits[m.name];
     const card = h('div', { class: 'an-meter-card' });
     card.append(h('div', { class: 'an-meter-head' },
       h('span', { class: 'an-meter-name' }, m.name),
@@ -601,7 +568,7 @@ function renderPerformance(report) {
     h('thead', {}, h('tr', {}, h('th', {}, 'Metric'), h('th', { class: 'an-num' }, 'Value'), h('th', {}, 'PC'), h('th', {}, 'Android'),
       h('th', { class: 'an-num' }, 'PC limits (E / G / M / P)'), h('th', { class: 'an-num' }, 'Android limits'))),
     h('tbody', {}, s.stats.map(m => {
-      const t = THRESHOLDS[m.name];
+      const t = report.rank_limits[m.name];
       return h('tr', {},
         h('td', {}, m.name),
         h('td', { class: 'an-num' }, m.value === m.android_value ? fmt(m.value) : `${fmt(m.value)} / ${fmt(m.android_value)}`),

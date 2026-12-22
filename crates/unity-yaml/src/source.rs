@@ -6,8 +6,12 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, BufReader, Cursor, Read, Seek};
 use std::path::{Component, Path, PathBuf};
+
+/// An open file.
+pub trait ReadSeek: Read + Seek {}
+impl<T: Read + Seek> ReadSeek for T {}
 
 /// Read access to a project's files.
 pub trait ProjectSource: Sync {
@@ -19,6 +23,9 @@ pub trait ProjectSource: Sync {
 
     /// The file's bytes.
     fn read(&self, path: &Path) -> io::Result<Cow<'_, [u8]>>;
+
+    /// The file opened for reading, for formats that need only parts of a large file.
+    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + '_>>;
 
     /// The file as text; `None` if it is missing or not UTF-8.
     fn read_text(&self, path: &Path) -> Option<String> {
@@ -41,6 +48,10 @@ impl ProjectSource for DiskSource {
 
     fn read(&self, path: &Path) -> io::Result<Cow<'_, [u8]>> {
         std::fs::read(path).map(Cow::Owned)
+    }
+
+    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + '_>> {
+        Ok(Box::new(BufReader::new(std::fs::File::open(path)?)))
     }
 }
 
@@ -101,6 +112,16 @@ impl ProjectSource for MemorySource {
             .get(path)
             .map(|b| Cow::Borrowed(b.as_slice()))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
+    }
+
+    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadSeek + '_>> {
+        match self.files.get(path) {
+            Some(bytes) => Ok(Box::new(Cursor::new(bytes.as_slice()))),
+            None => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                path.display().to_string(),
+            )),
+        }
     }
 }
 

@@ -30,35 +30,41 @@ The overall rank is the worst of the metrics actually measured.
 | Texture Memory | — | ✅ (PC + Android) | Project: renderer → material → texture chain; estimate per-texture VRAM from image dimensions + import settings, per platform (DXT/BC for PC, ASTC/ETC2 for Android — see below). |
 | Skinned Meshes | ✅ | ✅ | FBX: skinned `RawMesh`es. Project: `SkinnedMeshRenderer` (class 137). |
 | Basic Meshes | ✅ | ✅ | FBX: non-skinned meshes. Project: `MeshRenderer` (class 23). |
-| Material Slots | ✅ | ✅ | FBX: `Material → Model` connections. Project: Σ `m_Materials` over renderers. |
+| Material Slots | ✅ | ✅ | FBX: `Material → Model` connections. Project: Σ `m_Materials` over mesh renderers, +1 per particle system (+2 with trails), +1 per line renderer. VRChat doesn't say whether trail renderers count, so they don't here. |
 | Bones | ✅ | ✅ | FBX: distinct bones driving skin clusters (fallback: bone-like model count). Project: distinct `m_Bones` transforms across skinned mesh renderers. |
 | PhysBone Components | — | ✅ | `MonoBehaviour` with `endpointPosition`/`multiChildType`. |
 | PhysBone Colliders | — | ✅ | `MonoBehaviour` with `bonesAsSpheres`/`insideBounds`. |
 | PhysBone Affected Transforms | — | ✅ | Σ over PhysBones of the moving transforms under each root (see below). |
 | PhysBone Collision Check Count | — | ✅ | Σ over PhysBones of `affected transforms × assigned colliders`. |
-| Contacts | — | ✅ | `MonoBehaviour` with `collisionTags` (sender + receiver). |
+| Contacts | — | ✅ | `MonoBehaviour` with `collisionTags` (sender + receiver), except "Local Only" receivers. |
 | Particle Systems | — | ✅ | `ParticleSystem` (class 198). |
-| Total Particles | — | ✅ | Σ over `ParticleSystem`s of `min(maxParticles, ceil(rate × lifetime))` (see below). |
-| Mesh Particle Polygons | — | ✅ | Σ over mesh-mode particle renderers of `mesh triangles × live-particle count` (see below). |
-| Particle Trails | — | ✅ | Particle systems with a `TrailModule.enabled: 1`. |
-| Particle Collision | — | ✅ | Particle systems with a `CollisionModule.enabled: 1`. |
-| Constraints | — | ✅ | Unity built-in constraints (classes 320–325) + VRChat constraint `MonoBehaviour`s (structural). |
+| Total Particles | — | ✅ | Σ over `ParticleSystem`s of max particles (see below). |
+| Mesh Particle Polygons | — | ✅ | Σ over mesh-mode particle renderers of `mesh triangles × max particles` (see below). |
+| Particle Trails | — | ✅ | Yes/no (1/0): does any system have `TrailModule.enabled: 1`? |
+| Particle Collision | — | ✅ | Yes/no (1/0): does any system have `CollisionModule.enabled: 1`? |
+| Constraints | — | ✅ | Unity built-in constraints (by class id) + VRChat constraint `MonoBehaviour`s (structural). |
 | Constraint Depth | — | ✅ | Longest chain of constraints driving one another (see below). |
 | Lights | — | ✅ | `Light` (class 108). |
 | Audio Sources | — | ✅ | `AudioSource` (class 82). |
 | Trail / Line Renderers | — | ✅ | classes 96 / 120. |
+| Raycasts | — | ✅ | `MonoBehaviour` with `raycastDirection` + `behaviorOnMiss` (`VRCRaycast`). |
 | Cloths | — | ✅ | `Cloth` (class 183). |
 | Physics Colliders | — | ✅ | Box / Mesh / Sphere / Capsule (classes 65 / 64 / 135 / 136). |
 | Physics Rigidbodies | — | ✅ | `Rigidbody` (class 54). |
 | Animators | — | ✅ | `Animator` (class 95). |
 
-**Everything either source can reproduce from the files is now measured** — the project view's
-`not_evaluated` list is empty by default. (Total particle count, mesh-particle polygons, the
-particle trail/collision flags, and constraint count/depth all used to live here; they are now
-measured — see the dedicated sections below.) An individual measured metric can still *add* a
-`not_evaluated` note when its inputs were incomplete (e.g. a particle system whose modules can't be
-parsed, a mesh-particle renderer whose mesh doesn't resolve to an FBX, or a constraint chain whose
-sources don't resolve), marking that the value is a lower bound / the depth unknown.
+**Not measured.** VRChat also ranks **Bounds Size**, **Face Tracking Operations**, **Forwarded
+Parameters**, and **Total Cloth Vertices**; the project view always lists the first three under
+`not_evaluated`, and the last when the avatar has a Cloth. (A mesh with Read/Write disabled is an
+automatic Very Poor in VRChat; the SDK refuses to upload one, so it isn't checked here.) A measured
+metric *adds* a note when its inputs were incomplete — a mesh that doesn't resolve to an FBX, a
+constraint chain whose sources don't resolve — meaning its value is a lower bound or unknown.
+
+**Nested prefabs and models are not expanded.** An avatar dragged into a scene from its FBX, or a
+prefab variant, holds only a `PrefabInstance` plus overrides: the renderers, bones, and materials are
+in the other asset. Such a file would look far lighter than it is, so the report leads its
+`not_evaluated` list with how many instances it did not look into. Unpack the prefab in Unity (or run
+`avatar stats` on the FBX) for the rest.
 
 ### How components are recognized
 
@@ -66,7 +72,8 @@ Renderers, particles, lights, etc. are matched by **stable Unity class id**. The
 components (PhysBone / collider / contact) are `MonoBehaviour`s whose script GUID changes across SDK
 versions, so — mirroring `avatar-vrc-descriptor` — they're recognized **structurally** by their
 distinctive serialized fields: a `collisionTags` list ⇒ a Contact, `bonesAsSpheres`/`insideBounds` ⇒
-a PhysBone collider, `endpointPosition`/`multiChildType` ⇒ a PhysBone.
+a PhysBone collider, `endpointPosition`/`multiChildType` ⇒ a PhysBone, `raycastDirection` +
+`behaviorOnMiss` ⇒ a raycast.
 
 ### How project triangles & bones are resolved
 
@@ -130,43 +137,30 @@ each PhysBone (recognized structurally, as for the component count) it:
    assigned in its `colliders` list; the report sums both quantities over all PhysBones.
 
 This is an **estimate** following VRChat's documented model; it doesn't reproduce every
-`multiChildType` nuance, and a PhysBone whose root transform is stripped out of a nested-prefab
-override can't be resolved — such components are flagged in `not_evaluated` and both totals are then
+`multiChildType` nuance, and a PhysBone whose root or child bones are inside a nested prefab/model
+instance (`stripped` placeholders here) can't be followed — such components are flagged in `not_evaluated` and both totals are then
 a lower bound.
 
-### How total particle count is estimated
+### How total particle count is computed
 
-VRChat ranks the **total live particles** an avatar can have on screen at once, on top of the
-particle-*system* count. We can't run the simulation offline, so for each `ParticleSystem` (class
-198) `avatar stats` reproduces VRChat's own ceiling, `min(maxParticles, ceil(rate × lifetime))`,
-and sums it across systems:
+VRChat ranks "the sum of maxParticles across all particle systems", regardless of how many the
+emission rate would really keep alive. For each `ParticleSystem` (class 198) that is
+`InitialModule.maxNumParticles` (Unity's default of 1000 if absent). A system with no readable
+`InitialModule` is **flagged** in `not_evaluated` and contributes nothing.
 
-- **`maxParticles`** = the system's `InitialModule.maxNumParticles` — Unity's hard cap on
-  simultaneously-live particles (defaulting to 1000 if the field is absent).
-- **`lifetime`** = the constant scalar of `InitialModule.startLifetime`.
-- **`rate`** = the constant scalar of `EmissionModule.rateOverTime` **plus** `rateOverDistance`.
-
-Each of `startLifetime` / `rateOverTime` is a Unity *MinMaxCurve*; we read its constant `scalar`
-term (or a bare number for the simple form). This is an **estimate**: animated curves, emission
-**bursts**, and **sub-emitters** (which spawn additional systems) are approximated by their constant
-term — a close ballpark, not an exact ceiling, and on the low side for burst-heavy or sub-emitting
-effects. A system that has no readable `InitialModule` (so its ceiling can't be bounded) is
-**flagged** in `not_evaluated` and contributes nothing, making the total a lower bound — never
-silently assumed to emit zero.
-
-### How mesh-particle polygons & trail/collision flags are estimated
+### How mesh-particle polygons & trail/collision flags are computed
 
 A particle system's renderer can draw each particle as a **mesh** rather than a billboard, which
-multiplies that mesh's geometry by however many particles are alive — VRChat budgets the resulting
-**active polygons**. The system (`ParticleSystem`, class 198) and its renderer
+multiplies that mesh's geometry by the particle count — VRChat ranks the result as "Mesh Particle
+Active Polys". The system (`ParticleSystem`, class 198) and its renderer
 (`ParticleSystemRenderer`, class 199) are two documents on the same GameObject; `avatar stats` pairs
 them by GameObject fileID. For each renderer in **Mesh** render mode (`m_RenderMode: 4`) it:
 
 1. Resolves the renderer's `m_Mesh` (falling back to the first non-null `m_Meshes` entry) to its
    **source FBX** through the same `guid → path` `.meta` index and triangle cache used for the
    geometry triangle count.
-2. Multiplies that FBX's triangles by the **sibling system's live-particle count** (the same
-   `min(maxParticles, ceil(rate × lifetime))` estimate as Total Particles) and sums across renderers.
+2. Multiplies that FBX's triangles by the **sibling system's max particles** and sums across
+   renderers.
 
 This shares `resolve_geometry`'s **lower-fidelity caveat**: triangles are summed per *distinct source
 FBX* (so the count covers all the FBX's sub-meshes), which means a particle mesh that points at a
@@ -175,32 +169,31 @@ mesh-mode renderer whose mesh resolves to a non-FBX source (a baked/built-in `.a
 missing guid is reported as **unresolved**: its polygons are omitted (so the count is a lower bound)
 and the gap is noted in `not_evaluated`, never silently dropped.
 
-The **trail** and **collision** flags are read straight off the system body: a
-`TrailModule.enabled: 1` increments the Particle Trails count, a `CollisionModule.enabled: 1` the
-Particle Collision count. Both are ranked like Lights (`0/0/0/1`): any system with the module
-enabled costs a tier.
+The **trail** and **collision** flags are booleans read off the system bodies: 1 if any system has
+`TrailModule.enabled: 1` (respectively `CollisionModule`), else 0. "True" is allowed from Medium on
+PC and only at Poor on mobile.
 
 ### How constraint count & depth are computed
 
 `avatar stats` counts two kinds of constraint:
 
-1. **Unity built-in constraints** — `PositionConstraint` (320), `RotationConstraint` (321),
-   `ScaleConstraint` (322), `AimConstraint` (323), `ParentConstraint` (324), `LookAtConstraint`
-   (325) — by stable class id.
+1. **Unity built-in constraints** — by [class id](https://docs.unity3d.com/Manual/ClassIDReference.html):
+   `PositionConstraint` (1818360608), `RotationConstraint` (1818360609), `ScaleConstraint`
+   (1818360610), `AimConstraint` (895512359), `ParentConstraint` (1773428102), `LookAtConstraint`
+   (1183024399).
 2. **VRChat constraints** (`VRCConstraint` / `VRCParentConstraint` / …) — `MonoBehaviour`s whose
    script GUID changes across SDK versions, so they're recognized **structurally** (like the other
-   VRC dynamics) by VRCConstraintBase's distinctive fields: a `Sources` list together with a
-   `TargetTransform`.
+   VRC dynamics) by VRCConstraintBase's distinctive fields: `Sources` together with a `TargetTransform`.
 
 **Depth** is the longest chain of constraints that drive one another — a constraint whose *source*
 GameObject also carries a constraint, transitively. We build a `Transform fileID → GameObject` map
 (the reverse of the PhysBone hierarchy map), resolve each constraint's source transforms
-(`m_Sources[].sourceTransform` for built-ins, `Sources[].SourceTransform` for VRChat constraints) to
-their GameObjects, and walk constraint → source-GameObject's constraints with a memoized, cycle-safe
+to their GameObjects (built-ins serialize a list, `m_Sources[].sourceTransform`; VRChat's `Sources` is
+a map of 16 slots, `source0`…`source15`, of which `totalLength` are in use, plus an `overflowList`), and walk constraint → source-GameObject's constraints with a memoized, cycle-safe
 DFS; a standalone constraint has depth 1.
 
 This is **conservative**: depth is reported only when every source slot resolves within the file. An
-empty `Sources` list is a legitimate leaf (depth 1), but a source slot that's unfilled (`fileID: 0`)
+constraint without sources is a legitimate leaf (depth 1), but a source slot that's unfilled (`fileID: 0`)
 or points at a transform stripped out of a nested-prefab override means the chain is incomplete — in
 that case the **count is still ranked** but the **depth is reported as unknown** (omitted from the
 ranked metrics and noted in `not_evaluated`).
@@ -227,15 +220,16 @@ that tier; the next worse tier starts one above it, and anything over **Poor** i
 | Contacts | 8 | 16 | 24 | 32 |
 | Particle Systems | 0 | 4 | 8 | 16 |
 | Total Particles | 0 | 300 | 1,000 | 2,500 |
-| Mesh Particle Polygons † | 0 | 2,000 | 20,000 | 50,000 |
-| Particle Trails | 0 | 0 | 0 | 1 |
-| Particle Collision | 0 | 0 | 0 | 1 |
+| Mesh Particle Polygons | 0 | 1,000 | 2,000 | 5,000 |
+| Particle Trails | 0 | 0 | 1 | 1 |
+| Particle Collision | 0 | 0 | 1 | 1 |
 | Constraints | 100 | 250 | 300 | 350 |
 | Constraint Depth | 20 | 50 | 80 | 100 |
 | Lights | 0 | 0 | 0 | 1 |
 | Audio Sources | 1 | 4 | 8 | 8 |
 | Trail Renderers | 1 | 2 | 4 | 8 |
 | Line Renderers | 1 | 2 | 4 | 8 |
+| Raycasts | 1 | 4 | 8 | 15 |
 | Cloths | 0 | 1 | 1 | 1 |
 | Physics Colliders | 0 | 1 | 8 | 8 |
 | Physics Rigidbodies | 0 | 1 | 8 | 8 |
@@ -257,22 +251,18 @@ that tier; the next worse tier starts one above it, and anything over **Poor** i
 | Contacts | 2 | 4 | 8 | 16 |
 | Particle Systems | 0 | 0 | 0 | 2 |
 | Total Particles | 0 | 0 | 0 | 200 |
-| Mesh Particle Polygons † | 0 | 0 | 2,000 | 20,000 |
+| Mesh Particle Polygons | 0 | 0 | 0 | 400 |
 | Particle Trails | 0 | 0 | 0 | 1 |
 | Particle Collision | 0 | 0 | 0 | 1 |
 | Constraints | 30 | 60 | 120 | 150 |
 | Constraint Depth | 5 | 15 | 35 | 50 |
 | Trail Renderers | 0 | 0 | 0 | 1 |
 | Line Renderers | 0 | 0 | 0 | 1 |
+| Raycasts | 1 | 2 | 4 | 8 |
 | Animators | 1 | 1 | 1 | 2 |
 
 Lights, Audio Sources, Cloths, and the physics colliders/rigidbodies are **not ranked on Android**
 (those component types are stripped on mobile); `avatar stats` shows `-` for them in the Android
 column.
-
-† **Mesh Particle Polygons** thresholds are **approximate**. VRChat folds mesh-particle polygons
-into its particle budget rather than publishing a standalone per-tier table, so these bounds are our
-own triangle-style ramp — confirm against VRChat's published budget when one is available (PLAN
-risk 3: rules as data, so a correction is a one-line edit to `Metric::defs`).
 
 [src]: https://creators.vrchat.com/avatars/avatar-performance-ranking-system/

@@ -42,7 +42,7 @@
     {
       "code": "VRC050",
       "file": "Assets/Avatar/Avatar.prefab",
-      "hint": "Set the PhysBone's Root Transform to a bone under it — or check the bone wasn't stripped from a nested prefab.",
+      "hint": "Set the PhysBone's Root Transform to a bone under it; the one it references no longer exists.",
       "message": "A PhysBone's root transform could not be resolved in this file",
       "severity": "Warn"
     },

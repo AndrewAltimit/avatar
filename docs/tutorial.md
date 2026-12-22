@@ -121,7 +121,7 @@ What it covers: the Expression Parameters sync budget and duplicates, menu size 
 parameter references, the VRC Avatar Descriptor parsed from prefabs/scenes (expression / playable-
 layer references resolved via a guid→path `.meta` index, viseme lip-sync, eye-look), animator-
 controller contents (parameter references, default states, Write Defaults consistency), and
-project/VPM info. Every rule code (`VRC001`–`VRC062`) and its encoding is in
+project/VPM info. Every rule code (`VRC001`–`VRC064`) and its encoding is in
 [`reference/sdk3-lint-rules.md`](reference/sdk3-lint-rules.md).
 
 ## 5. Estimate performance — `avatar stats`

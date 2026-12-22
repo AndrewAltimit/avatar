@@ -63,12 +63,13 @@ somehow held more, the owned objects are attributed to the controller as a whole
 ## AnimationClip (`.anim`, class 74)
 
 `AnimationClip::from_file(&UnityFile) -> Option<Self>` reads a clip down to its curve
-**bindings** — what each curve animates, not the keyframe data, which is all the clip-content
-lint rules need:
+**bindings** — what each curve animates, which is what the clip-content lint rules need — plus the
+float curves' key times and values:
 
-- **`float_curves: Vec<FloatCurveBinding { path, attribute, class_id }>`** — every
+- **`float_curves: Vec<FloatCurveBinding { path, attribute, class_id, keys }>`** — every
   `m_FloatCurves` entry (blendshapes bind class 137, GameObject toggles class 1, humanoid muscle
-  curves class 95 with an empty path; `is_muscle()` tests the latter).
+  curves class 95). Curves that drive an animator *parameter* also bind class 95, so `is_muscle()`
+  goes by the attribute name.
 - **`transform_curves`** — total entries across `m_PositionCurves` / `m_RotationCurves` /
   `m_EulerCurves` / `m_ScaleCurves`; **`pptr_curves`** — `m_PPtrCurves` entries (material swaps).
 - Predicates: `is_empty()` (no curves at all), `animates_transforms()`, `animates_muscles()`.

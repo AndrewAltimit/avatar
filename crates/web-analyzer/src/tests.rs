@@ -196,6 +196,12 @@ fn analyzes_synthetic_humanoid() {
     assert_eq!(json["global_settings"]["up_axis"], 1);
     assert_eq!(json["global_settings"]["unit_scale_factor"], 1.0);
     assert!(json["global_settings"]["unit"].is_string());
+    // The page draws its rank meters from these, so every ranked metric needs them.
+    for stat in json["stats"]["stats"].as_array().unwrap() {
+        let limits = &json["rank_limits"][stat["name"].as_str().unwrap()];
+        assert_eq!(limits["pc"].as_array().map(Vec::len), Some(4), "{stat}");
+        assert_eq!(limits["android"].is_null(), stat["android"].is_null());
+    }
     assert!(json["global_settings"]["front_axis"].is_null());
     assert_eq!(json["meshes"].as_array().unwrap().len(), 0);
     let tree = json["bone_tree"].as_array().unwrap();

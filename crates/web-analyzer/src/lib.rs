@@ -20,7 +20,7 @@
 //!
 //! Built for the site with `wasm-pack build crates/web-analyzer --target web`.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use anyhow::Result;
 use avatar_armature::{HumanBone, Skeleton};
@@ -45,10 +45,32 @@ pub struct Report {
     pub global_settings: GlobalSettingsSummary,
     pub armature: avatar_armature::ArmatureReport,
     pub stats: avatar_stats::PerfReport,
+    /// The limits behind the ranks in `stats`, by metric name.
+    pub rank_limits: BTreeMap<&'static str, RankLimits>,
     pub blendshapes: Vec<Blendshape>,
     pub meshes: Vec<MeshSummary>,
     pub materials: Vec<MaterialSummary>,
     pub bone_tree: Vec<BoneTreeEntry>,
+}
+
+/// The most a metric may measure for Excellent, Good, Medium and Poor; `None` where it isn't ranked.
+#[derive(Serialize)]
+pub struct RankLimits {
+    pub pc: Option<[u64; 4]>,
+    pub android: Option<[u64; 4]>,
+}
+
+impl RankLimits {
+    fn of(metric: avatar_stats::Metric) -> Self {
+        let on = |platform| {
+            let l = metric.limits(platform)?;
+            Some([l.excellent, l.good, l.medium, l.poor])
+        };
+        Self {
+            pc: on(avatar_stats::Platform::Pc),
+            android: on(avatar_stats::Platform::Android),
+        }
+    }
 }
 
 /// Coarse object counts so the page can show what the file contains at a glance.
@@ -329,6 +351,11 @@ pub fn analyze(bytes: &[u8], name: &str) -> Result<Report> {
         fbx,
         global_settings,
         armature,
+        rank_limits: stats
+            .stats
+            .iter()
+            .map(|m| (m.name, RankLimits::of(m.metric)))
+            .collect(),
         stats,
         blendshapes,
         meshes,

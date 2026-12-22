@@ -57,7 +57,7 @@ pub fn build_server() -> Server {
         ))
         .tool(Tool::new(
             "avatar_lint",
-            "Lint a Unity/VRChat project for SDK3 compliance (VRC001–VRC062): expression \
+            "Lint a Unity/VRChat project for SDK3 compliance (VRC001–VRC064): expression \
              parameters/menus, the avatar descriptor, animator controllers, PhysBones, and VPM info. \
              Returns the structured LintReport (diagnostics with code, severity, file, and hint).",
             path_schema("Path to a Unity project directory (or any path inside one), or a .unitypackage."),

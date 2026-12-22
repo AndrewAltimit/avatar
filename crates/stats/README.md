@@ -54,9 +54,10 @@ DXT/BC for PC, ASTC/ETC2 for Android — an estimate, documented as such), and *
 affected-transform / collision-check counts** (walking the transform hierarchy under each PhysBone's
 `rootTransform` — descendants minus `ignoreTransforms`, plus endpoints, × assigned colliders; an
 estimate of VRChat's Avatar-Dynamics cost), for a unified geometry+component rank. **Total particles**,
-**constraint count + depth**, **mesh-particle polygon cost** (mesh-mode renderer triangles × particle
-count, resolved through the renderer→mesh→FBX chain — approximate), and **particle trail/collision
-flags** are now measured too, so `not_evaluated` is empty by default.
+**constraint count + depth**, **mesh-particle polygon cost** (mesh-mode renderer triangles × max
+particles, resolved through the renderer→mesh→FBX chain), **particle trail/collision flags**, and
+**raycasts** are measured too. Not measured: bounds size, cloth vertices, face tracking; and nested
+prefab/model instances are not expanded. `not_evaluated` says so.
 
 ## Features
 
