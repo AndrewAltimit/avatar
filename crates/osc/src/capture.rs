@@ -10,8 +10,12 @@
 //! built-in parameters on its OSC output port (9001) whenever OSC is enabled, so a capture
 //! session is: enable OSC, run the capture, sweep the touchpad and trigger, read the table.
 
+use std::fs::File;
+use std::io::{BufRead as _, BufReader, BufWriter, Seek as _, SeekFrom, Write as _};
+use std::path::Path;
 use std::time::Instant;
 
+use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::codec::ParamValue;
@@ -301,9 +305,94 @@ pub fn render_summary(s: &CaptureSummary) -> String {
     out
 }
 
+/// The raw event log: one [`CaptureEvent`] per line as JSON, appended to whatever the file already
+/// holds. A second session's timestamps continue from the last one logged, so the file stays one
+/// forward-running timeline for `avatar osc replay`.
+#[derive(Debug)]
+pub struct EventLog {
+    out: BufWriter<File>,
+    /// Added to every event's `t`: the last timestamp already in the file.
+    offset: f64,
+}
+
+impl EventLog {
+    /// Open `path` for appending, creating it if missing.
+    pub fn append(path: &Path) -> Result<EventLog> {
+        let mut file = File::options()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(path)
+            .with_context(|| format!("opening {} for appending", path.display()))?;
+        let mut offset = 0.0f64;
+        let mut line = Vec::new();
+        let mut reader = BufReader::new(&file);
+        let mut ends_mid_line = false;
+        loop {
+            line.clear();
+            let n = reader
+                .read_until(b'\n', &mut line)
+                .with_context(|| format!("reading {}", path.display()))?;
+            if n == 0 {
+                break;
+            }
+            ends_mid_line = line.last() != Some(&b'\n');
+            let event = serde_json::from_slice::<serde_json::Value>(&line).ok();
+            if let Some(t) = event.and_then(|e| e.get("t")?.as_f64()) {
+                offset = offset.max(t);
+            }
+        }
+        file.seek(SeekFrom::End(0))
+            .with_context(|| format!("seeking {}", path.display()))?;
+        let mut out = BufWriter::new(file);
+        if ends_mid_line {
+            out.write_all(b"\n").context("writing event log")?;
+        }
+        Ok(EventLog { out, offset })
+    }
+
+    /// Append one event (buffered; see [`flush`](Self::flush)).
+    pub fn write(&mut self, event: &CaptureEvent) -> Result<()> {
+        let event = CaptureEvent {
+            t: self.offset + event.t,
+            ..event.clone()
+        };
+        serde_json::to_writer(&mut self.out, &event).context("writing event log")?;
+        self.out.write_all(b"\n").context("writing event log")
+    }
+
+    /// Push buffered events to the file.
+    pub fn flush(&mut self) -> Result<()> {
+        self.out.flush().context("writing event log")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Appending keeps the earlier session, isolates a line it was cut off in, and keeps time
+    /// running forwards.
+    #[test]
+    fn event_log_appends_and_continues_the_timeline() {
+        let path = std::env::temp_dir().join(format!("avatar-event-log-{}", std::process::id()));
+        std::fs::write(&path, "{\"t\":5.0,\"name\":\"A\",\"value\":1}\n{\"t\":6").unwrap();
+        let mut log = EventLog::append(&path).unwrap();
+        log.write(&CaptureEvent {
+            t: 0.5,
+            name: "B".into(),
+            value: CaptureValue::Bool(true),
+        })
+        .unwrap();
+        log.flush().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "got: {text}");
+        assert!(lines[0].contains("\"A\""));
+        assert_eq!(lines[1], "{\"t\":6");
+        assert_eq!(lines[2], "{\"t\":5.5,\"name\":\"B\",\"value\":true}");
+    }
 
     /// The cross-tab attributes weight samples to the gesture value held when they arrive, and
     /// tracks per-value activation counts and ranges.

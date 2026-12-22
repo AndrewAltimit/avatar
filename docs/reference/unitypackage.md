@@ -61,6 +61,12 @@ absolute POSIX paths, Windows drive letters (`C:/…` — important on non-Windo
 path parser treats `C:` as an ordinary segment), UNC roots, and `..` traversal; these are counted in
 `ExtractReport::skipped_unsafe` and not written.
 
+**Every entry is accounted for.** Two pathnames can be one file: `A.txt` and `a.txt` on Windows or
+macOS, or the same path under two GUIDs. The first entry (in GUID order) keeps the file, and the
+other is listed in `ExtractReport::collisions` instead of silently overwriting it. A name the
+filesystem refuses (`what?.txt` on Windows) is listed in `ExtractReport::failed` and extraction
+continues; the command then exits non-zero, because the tree is incomplete.
+
 ## The testbed — `avatar unitypackage testbed <avatar> <world>`
 
 Testing an avatar "in a map" offline is, at the file level, the question: *if I import both packages

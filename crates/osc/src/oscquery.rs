@@ -14,8 +14,8 @@
 //! subset mDNS needs is a 12-byte header plus labelled names, and the responder answers exactly
 //! one question: `PTR _oscjson._tcp.local`.
 
-use std::io::{Read as _, Write as _};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::io::{ErrorKind, Read as _, Write as _};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -59,35 +59,7 @@ impl OscQueryAdvertiser {
         {
             let stop = stop.clone();
             let name = name.clone();
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::Relaxed) {
-                    match http.accept() {
-                        Ok((mut conn, _)) => {
-                            let mut buf = [0u8; 2048];
-                            let n = conn.read(&mut buf).unwrap_or(0);
-                            let req = String::from_utf8_lossy(&buf[..n]);
-                            let body = if req.lines().next().unwrap_or("").contains("HOST_INFO") {
-                                host_info_json(&name, osc_port)
-                            } else {
-                                tree_json(&name)
-                            };
-                            let _ = conn.write_all(
-                                format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
-                                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                                    body.len(),
-                                    body
-                                )
-                                .as_bytes(),
-                            );
-                        }
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                        Err(_) => std::thread::sleep(Duration::from_millis(200)),
-                    }
-                }
-            });
+            std::thread::spawn(move || serve_http(&http, &stop, &name, osc_port));
         }
 
         // mDNS thread: answer PTR queries for the service type, announce periodically, and note
@@ -159,6 +131,77 @@ impl Drop for OscQueryAdvertiser {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// How long one HTTP client may take to deliver its request. Connections are served one at a time,
+/// so this also bounds how long a silent one can hold up VRChat's handshake.
+const HTTP_READ_TIMEOUT: Duration = Duration::from_secs(1);
+/// Largest request head we accept; VRChat's is a bare GET.
+const HTTP_MAX_REQUEST: usize = 8 * 1024;
+
+/// Accept loop of the HTTP responder, until `stop` is set. `http` must be non-blocking.
+fn serve_http(http: &TcpListener, stop: &AtomicBool, name: &str, osc_port: u16) {
+    while !stop.load(Ordering::Relaxed) {
+        match http.accept() {
+            // A failed connection concerns that client only; it can retry.
+            Ok((conn, _)) => drop(answer_http(conn, name, osc_port)),
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// Answer one HTTP connection: HOST_INFO or the parameter tree. A request that never arrives in
+/// full gets an error status, never a guessed body.
+fn answer_http(mut conn: TcpStream, name: &str, osc_port: u16) -> std::io::Result<()> {
+    // Windows hands accepted sockets the listener's non-blocking mode; Unix does not.
+    conn.set_nonblocking(false)?;
+    conn.set_write_timeout(Some(HTTP_READ_TIMEOUT))?;
+    let (status, body) = match read_request_line(&mut conn) {
+        Ok(line) if line.contains("HOST_INFO") => ("200 OK", host_info_json(name, osc_port)),
+        Ok(_) => ("200 OK", tree_json(name)),
+        Err(e) => match e.kind() {
+            // Which of the two a read timeout reports is platform-dependent.
+            ErrorKind::TimedOut | ErrorKind::WouldBlock => ("408 Request Timeout", "{}".into()),
+            ErrorKind::InvalidData | ErrorKind::UnexpectedEof => ("400 Bad Request", "{}".into()),
+            _ => return Err(e),
+        },
+    };
+    conn.write_all(
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+        )
+        .as_bytes(),
+    )
+}
+
+/// Read a whole request head (it may arrive in pieces) and return its first line.
+fn read_request_line(conn: &mut TcpStream) -> std::io::Result<String> {
+    let deadline = Instant::now() + HTTP_READ_TIMEOUT;
+    let mut head = Vec::new();
+    let mut buf = [0u8; 2048];
+    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+        if head.len() > HTTP_MAX_REQUEST {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        conn.set_read_timeout(Some(left))?;
+        match conn.read(&mut buf) {
+            Ok(0) => return Err(ErrorKind::UnexpectedEof.into()),
+            Ok(n) => head.extend_from_slice(&buf[..n]),
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let line = head.split(|&b| b == b'\r').next().unwrap_or_default();
+    Ok(String::from_utf8_lossy(line).into_owned())
 }
 
 /// The `?HOST_INFO` handshake document: where our OSC endpoint is.
@@ -413,5 +456,45 @@ mod tests {
         let tree: serde_json::Value = serde_json::from_str(&tree_json("cap")).unwrap();
         assert_eq!(tree["CONTENTS"]["avatar"]["FULL_PATH"], "/avatar");
         assert!(tree["CONTENTS"]["avatar"]["CONTENTS"]["parameters"].is_object());
+    }
+    /// Run the HTTP responder on loopback (no mDNS), send `chunks` with a pause before each, and
+    /// return the response.
+    fn http_exchange(chunks: &[&str]) -> String {
+        let http = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        http.set_nonblocking(true).unwrap();
+        let addr = http.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let server = {
+            let stop = stop.clone();
+            std::thread::spawn(move || serve_http(&http, &stop, "cap", 9012))
+        };
+        let mut conn = TcpStream::connect(addr).unwrap();
+        conn.set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        for chunk in chunks {
+            std::thread::sleep(Duration::from_millis(200));
+            conn.write_all(chunk.as_bytes()).unwrap();
+        }
+        let mut response = String::new();
+        conn.read_to_string(&mut response).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap();
+        response
+    }
+
+    #[test]
+    fn http_waits_for_a_late_or_split_request() {
+        let late = http_exchange(&["GET /?HOST_INFO HTTP/1.1\r\n\r\n"]);
+        assert!(late.contains("\"OSC_PORT\":9012"), "got: {late}");
+        let split = http_exchange(&["GET /?HOST", "_INFO HTTP/1.1\r\nHost: x\r\n\r\n"]);
+        assert!(split.contains("\"OSC_PORT\":9012"), "got: {split}");
+        let tree = http_exchange(&["GET / HTTP/1.1\r\n\r\n"]);
+        assert!(tree.contains("/avatar/parameters"), "got: {tree}");
+    }
+
+    #[test]
+    fn http_request_that_never_arrives_gets_an_error_not_a_body() {
+        let silent = http_exchange(&[]);
+        assert!(silent.starts_with("HTTP/1.1 408"), "got: {silent}");
     }
 }

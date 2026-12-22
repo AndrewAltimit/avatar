@@ -121,7 +121,7 @@ pub fn blender_script(plan: &RepairPlan, input_fbx: &str, output_fbx: &str) -> O
 
     if needs_transform_bake {
         s.push_str(
-            "# The source file had a non-standard UnitScaleFactor and/or UpAxis. The importer\n\
+            "# The source file had an odd UnitScaleFactor and/or a non-Y-up UpAxis. The importer\n\
              # normalized the scene into Blender's meter / Z-up world via object transforms; baking\n\
              # them makes the fix part of the data rather than metadata the next importer must undo.\n\
              bpy.ops.object.select_all(action='SELECT')\n\
@@ -169,7 +169,7 @@ mod tests {
                     to_parent_id: 6,
                 },
                 RepairEdit::NormalizeScale {
-                    from_unit_scale: 1.0,
+                    from_unit_scale: 8.0,
                 },
                 RepairEdit::NormalizeOrientation { from_up_axis: 2 },
             ],
@@ -211,7 +211,7 @@ mod tests {
     fn paths_are_escaped_for_python() {
         let plan = RepairPlan {
             edits: vec![RepairEdit::NormalizeScale {
-                from_unit_scale: 1.0,
+                from_unit_scale: 8.0,
             }],
         };
         let script = blender_script(&plan, r#"C:\models\my "rig".fbx"#, "out.fbx").unwrap();

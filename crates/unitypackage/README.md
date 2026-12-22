@@ -31,7 +31,9 @@ graph via fbxcel) + `tar`.
   the date-based `VRCSDK/version.txt`.
 - `UnityPackage::extract(dest)` → `ExtractReport` — reconstruct the project tree. Refuses paths that
   are not cleanly project-relative (absolute POSIX, Windows drive `C:/…`, UNC, or `..`); old SDK
-  exports leak absolute paths to bundled editor DLLs that are not project assets.
+  exports leak absolute paths to bundled editor DLLs that are not project assets. Entries that land
+  on the same file (`collisions`) or that the filesystem refuses (`failed`) are reported, and the
+  rest is still extracted.
 - `UnityPackage::overlap(&other)` → `OverlapReport` — GUID collisions (flagged `identical` when the
   bytes match, a harmless duplicate; otherwise one asset is silently overwritten on import) and
   path collisions (same path under different GUIDs).

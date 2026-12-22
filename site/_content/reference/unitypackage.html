@@ -74,6 +74,11 @@ avatar armature check /tmp/proj/Assets/Avatar/.../final.fbx</code></div>
     segment), UNC roots, and <code>..</code> traversal; these are counted in
     <code>ExtractReport::skipped_unsafe</code> and not written.
   </div>
+  <p>
+    Every other entry is accounted for too. When two pathnames are one file (<code>A.txt</code> and
+    <code>a.txt</code> on Windows or macOS), the first keeps it and the other is reported as a collision. A
+    name the filesystem refuses is reported and extraction continues; the command then exits non-zero.
+  </p>
 </section>
 
 <section class="doc-section" id="testbed">

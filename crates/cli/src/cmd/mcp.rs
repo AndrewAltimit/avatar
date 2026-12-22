@@ -559,11 +559,19 @@ mod tests {
     /// Call a tool through the pure JSON-RPC dispatch and return the response value.
     fn call(server: &Server, tool: &str, arguments: Value) -> Value {
         server
+            .session()
             .handle(&json!({
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "tools/call",
-                "params": { "name": tool, "arguments": arguments },
+                "params": {
+                    "name": tool,
+                    "arguments": arguments,
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": avatar_mcp::PROTOCOL_VERSION,
+                        "io.modelcontextprotocol/clientCapabilities": {},
+                    },
+                },
             }))
             .expect("a request gets a response")
     }
@@ -602,6 +610,19 @@ mod tests {
         assert_eq!(resp["result"]["isError"], json!(true));
         let text = resp["result"]["content"][0]["text"].as_str().unwrap_or("");
         assert!(text.contains("nothing to generate"), "got: {text}");
+    }
+
+    /// A misspelled or mistyped optional argument is reported, not replaced by its default.
+    #[test]
+    fn wrong_optional_arguments_are_errors() {
+        let server = build_server();
+        for wrong in [
+            json!({ "name": "Hat", "toggles": ["Hat"], "default_on": "true" }),
+            json!({ "name": "Hat", "toggles": ["Hat"], "defaultOn": true }),
+        ] {
+            let resp = call(&server, "avatar_gen_toggle", wrong);
+            assert_eq!(resp["result"]["isError"], json!(true), "got: {resp}");
+        }
     }
 
     #[test]

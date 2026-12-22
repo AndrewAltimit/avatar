@@ -319,8 +319,9 @@ impl<S: AnalogSource> GestureDaemon<S> {
         period: Duration,
         total: Duration,
     ) -> Result<()> {
-        let end = Instant::now() + total;
-        while Instant::now() < end {
+        // `None`: too far away to represent, i.e. never.
+        let end = Instant::now().checked_add(total);
+        while end.is_none_or(|end| Instant::now() < end) {
             self.tick(sink)?;
             std::thread::sleep(period);
         }
@@ -396,6 +397,21 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
+
+    /// A duration past what `Instant` can represent means "forever", not a panic.
+    #[test]
+    fn run_for_accepts_an_unrepresentable_duration() {
+        struct Broken;
+        impl ParamSink for Broken {
+            fn emit(&self, _: &str, _: ParamValue) -> Result<()> {
+                anyhow::bail!("stop here")
+            }
+        }
+        let err = GestureDaemon::new(DemoSource::new(4))
+            .run_for(&Broken, Duration::from_millis(1), Duration::MAX)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "stop here");
+    }
 
     fn trig(t: f32) -> HandInput {
         HandInput {

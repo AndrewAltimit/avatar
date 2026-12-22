@@ -22,7 +22,7 @@ Repairs are tiered by how confidently they can be applied without re-transformin
 |-------|----------|--------------|
 | **Rename** | natively | Renames each uniquely-mapped bone to its canonical Unity humanoid name (e.g. `mixamorig:LeftArm` → `LeftUpperArm`). This is what makes Unity's humanoid auto-mapper succeed. |
 | **Reparent** | **flagged only** | Detects a bone wired onto the wrong humanoid parent (see below) and reports it. Conservative — most clean rigs flag zero reparents. |
-| **Normalize** (scale / orientation) | **flagged only** | A non-standard `UnitScaleFactor` or non-Y-up `UpAxis` is *reported* but not changed. |
+| **Normalize** (scale / orientation) | **flagged only** | A `UnitScaleFactor` that is no standard unit of length, or a non-Y-up `UpAxis` is *reported* but not changed. |
 
 For a stock Mixamo skeleton (correct hierarchy, non-canonical names) the renames alone are what
 Unity's humanoid auto-mapper keys on, so `fix -o` produces a directly importable rig.
@@ -56,6 +56,17 @@ DCC tool. (The low-level `FbxDocument::reparent_object` primitive exists and is 
 connection edit — it is simply not wired into `apply_plan` until transform recomposition lands.)
 
 A correctly-built rig (e.g. a stock Mixamo skeleton) flags **no** reparents.
+
+### Which unit scales are flagged
+
+`UnitScaleFactor` is the size of one file unit in **centimetres**
+([Autodesk](https://help.autodesk.com/cloudhelp/2020/ENU/FBX-API-Reference/cpp_ref/class_fbx_system_unit.html)).
+`1` (centimetres: Maya, Mixamo, Blender's default *All Local* scaling) and `100` (metres: Blender's
+*FBX All*) are both everyday exports, as are millimetres, inches, decimetres, feet, and yards. Unity's
+**Convert Units** turns whichever it is into metres
+([`fileScale`](https://docs.unity3d.com/ScriptReference/ModelImporter-fileScale.html)), so none of
+them is flagged. Any other value usually means an export scale was folded into the unit, and the
+model is likely to come in at an unexpected size.
 
 ### Why scale / orientation are only flagged
 
@@ -208,10 +219,10 @@ Then, in Unity (with the VRChat SDK present):
    arms/hands, both legs/feet) **with no manual assignment** and reports a valid avatar.
 5. Record the outcome in the ledger below (Unity version, SDK version, source rig, result, notes).
 
-> Note the **scale** caveat: `fix` flags but does not change `UnitScaleFactor`. A rig authored in
-> meters (factor `1`, like stock Mixamo) imports at 1/100th scale; set the importer **Scale Factor**
-> to `100`, or fix units in your DCC tool. This is expected, not a regression — it's the geometry
-> transform `fix` deliberately leaves to Blender (`PLAN.md` §8).
+> Note on **scale**: leave the importer's **Convert Units** on and **Scale Factor** at `1`. Stock
+> Mixamo is a centimetre file (`UnitScaleFactor` `1`) and imports at human size that way. `fix` never
+> changes `UnitScaleFactor`; correcting an odd one is the geometry transform it deliberately leaves
+> to Blender (`PLAN.md` §8).
 
 ### Acceptance ledger
 
@@ -222,7 +233,7 @@ first green run of that workflow and for any manual imports of *real* avatars.
 | Date | Unity | VRChat SDK | Source rig | Result | Notes |
 |------|-------|------------|------------|--------|-------|
 | _pending_ | 2022.3.22f1 | — | `emit_broken_rig` → `fix -o` (CI) | _not yet run_ | First target: the headless `Unity acceptance` workflow. Skeleton-only fixture. |
-| _pending_ | — | — | `samples/SambaDancing.fbx` → `fix -o` | _not yet run_ | Manual import of a real rig. Renames applied (24); unit scale flagged — set importer Scale Factor 100. |
+| _pending_ | — | — | `samples/SambaDancing.fbx` → `fix -o` | _not yet run_ | Manual import of a real rig. Renames applied (24). |
 
 When you record a row, also update `PLAN.md` §8 (the residual "manual Unity import" risk note) to
 point at it.
