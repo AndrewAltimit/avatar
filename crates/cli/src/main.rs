@@ -226,8 +226,9 @@ fn run() -> Result<ExitCode> {
             cmd::anim_gen::menu(&args).map(|()| ExitCode::SUCCESS)
         }
         Command::Toggle(args) => cmd::toggle::toggle(&args).map(|()| ExitCode::SUCCESS),
-        Command::Asset(AssetCommand::Set(args)) => {
-            cmd::asset::set(&args).map(|()| ExitCode::SUCCESS)
+        Command::Asset(command) => {
+            cmd::asset::run(&command)?;
+            Ok(ExitCode::SUCCESS)
         }
         Command::Migrate(MigrateCommand::Sdk3(args)) => {
             cmd::migrate::sdk3(&args).map(|()| ExitCode::SUCCESS)

@@ -77,9 +77,9 @@ avatar asset set Hands.controller --doc 110600000 --path m_BlendParameter \
 avatar asset set Hands.controller --doc 110200002 --path m_Motion \
   --ref 7400000 --ref-guid 1234567890abcdef1234567890abcdef --ref-type 2</code></div>
   <p>
-    <code>--value</code> is written exactly as typed, quoted only where YAML needs it; convert to Unity's
-    stored form with <code>--type</code> (a boolean field needs <code>1</code>/<code>0</code> or
-    <code>--type bool</code>). Writes go through the shared <code>WriteGuard</code>: stdout by default,
+    <code>--value</code> is written exactly as typed, quoted only where YAML needs it; except that
+    <code>true</code>/<code>false</code> over a <code>0</code>/<code>1</code> is stored the way Unity does.
+    Use <code>--type</code> to choose the conversion yourself. Writes go through the shared <code>WriteGuard</code>: stdout by default,
     <code>-o &lt;file&gt;</code> to write (atomic; no clobber without <code>--force</code>), <code>--dry-run</code>
     to report without touching the filesystem, <code>--json</code> for a machine-readable report.
     Mutation stays on the CLI behind the guard &mdash; it is deliberately not exposed over the read-only

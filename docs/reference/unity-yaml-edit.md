@@ -119,8 +119,8 @@ avatar asset set Parameters.asset --path m_Name --value Hands --json
 ```
 
 `--value` is written exactly as typed, quoted only where YAML needs it — `On`, `007` and all-digit GUIDs
-are not reinterpreted. To convert to Unity's stored form pass `--type int|float|bool|string`; in
-particular a boolean field needs `1`/`0` or `--type bool` (`--value true` alone writes the word). A
+are not reinterpreted. The one exception is `true`/`false` over a field that holds `0`/`1`, which is
+stored as Unity's `1`/`0`. Pass `--type int|float|bool|string` to choose the conversion yourself. A
 `guid` is always written as typed. Writes go through the shared `WriteGuard`: stdout by default,
 `-o <file>` to write (no clobber without `--force`; the file is replaced atomically), `--dry-run` to
 report without touching the filesystem. Mutation stays on the CLI

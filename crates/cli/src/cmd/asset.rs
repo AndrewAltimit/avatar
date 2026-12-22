@@ -17,16 +17,8 @@ use serde_json::json;
 
 use crate::cmd::{WriteGuard, write_out_guarded};
 
-/// `main.rs` dispatches this group through the one variant; flattening makes clap show the actions
-/// themselves (`avatar asset list|get|set`).
 #[derive(Subcommand, Debug)]
 pub enum AssetCommand {
-    #[command(flatten)]
-    Set(AssetAction),
-}
-
-#[derive(Subcommand, Debug)]
-pub enum AssetAction {
     /// List the documents in a Unity YAML asset: fileID, class id, type, name.
     List(ListArgs),
     /// Print the value at a path inside a Unity YAML asset (same addressing as `set`).
@@ -74,8 +66,9 @@ pub struct SetArgs {
     /// `m_Name`, `parameters/0/saved`, `m_Script/guid`.
     #[arg(long)]
     path: String,
-    /// The new scalar value, written exactly as typed (quoted only where YAML needs it). Mutually
-    /// exclusive with `--ref`. Pass `--type` to convert instead, e.g. `--type bool` for on/off.
+    /// The new scalar value, written exactly as typed (quoted only where YAML needs it), except that
+    /// `true`/`false` over a `0`/`1` is stored as `1`/`0`. Mutually exclusive with `--ref`. Pass
+    /// `--type` to choose the conversion yourself.
     #[arg(
         long,
         value_name = "VALUE",
@@ -118,11 +111,11 @@ pub enum ScalarType {
 }
 
 /// Run one of the `avatar asset` actions.
-pub fn set(action: &AssetAction) -> Result<()> {
-    match action {
-        AssetAction::List(args) => list(args),
-        AssetAction::Get(args) => get(args),
-        AssetAction::Set(args) => set_value(args),
+pub fn run(command: &AssetCommand) -> Result<()> {
+    match command {
+        AssetCommand::List(args) => list(args),
+        AssetCommand::Get(args) => get(args),
+        AssetCommand::Set(args) => set(args),
     }
 }
 
@@ -223,7 +216,7 @@ fn get(args: &GetArgs) -> Result<()> {
     Ok(())
 }
 
-fn set_value(args: &SetArgs) -> Result<()> {
+fn set(args: &SetArgs) -> Result<()> {
     let mut file = load(&args.file)?;
     let doc = select_doc(&file, args.doc, &args.file)?;
     let doc_file_id = file.documents()[doc].file_id;
@@ -248,14 +241,15 @@ fn set_value(args: &SetArgs) -> Result<()> {
             .as_deref()
             .context("provide --value <VALUE> (a scalar) or --ref <FILEID> (a reference)")?;
         let is_guid = matches!(path.last(), Some(Seg::Key(k)) if k == "guid");
-        let value_type = args.value_type.filter(|_| !is_guid);
+        let mut value_type = args.value_type.filter(|_| !is_guid);
         if value_type.is_none() && matches!(raw, "true" | "false") {
-            // Unity stores booleans as 1/0; the literal word is only right for a text field.
+            // Unity stores booleans as 1/0, so over a 0/1 the literal word is almost surely wrong.
             let current = file.get(doc, &path)?;
             if current.kind == ValueKind::Scalar && matches!(current.raw.as_str(), "0" | "1") {
+                value_type = Some(ScalarType::Bool);
                 eprintln!(
-                    "note: writing the text `{raw}` over `{}`; for a boolean field pass --type bool",
-                    current.raw
+                    "note: storing `{raw}` the way Unity does, as {}; pass --type string for the word",
+                    u8::from(raw == "true")
                 );
             }
         }
@@ -333,10 +327,10 @@ SkinnedMeshRenderer:
 ";
 
     fn run(args: &[&str]) -> Result<()> {
-        let Command::Asset(AssetCommand::Set(a)) = parse(args) else {
+        let Command::Asset(command) = parse(args) else {
             unreachable!()
         };
-        set(&a)
+        super::run(&command)
     }
 
     /// Run `asset set` in place on `ASSET` and return the edited text.
@@ -376,6 +370,16 @@ SkinnedMeshRenderer:
         let out = edit("m_Enabled", &["--value", "off", "--type", "bool"]).unwrap();
         assert!(out.contains("  m_Enabled: 0\n"));
         assert!(edit("m_Enabled", &["--value", "nan", "--type", "float"]).is_err());
+    }
+
+    #[test]
+    fn true_over_a_zero_or_one_is_stored_as_unity_stores_it() {
+        let set = |path, extra: &[&str]| edit(path, extra).unwrap();
+        assert!(set("m_Enabled", &["--value", "false"]).contains("  m_Enabled: 0\n"));
+        // A text field keeps the word, and an explicit type always wins.
+        assert!(set("m_Name", &["--value", "true"]).contains("  m_Name: true\n"));
+        let word = set("m_Enabled", &["--value", "true", "--type", "string"]);
+        assert!(word.contains("  m_Enabled: true\n"));
     }
 
     #[test]

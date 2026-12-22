@@ -8,7 +8,7 @@
 //! positions from the live text right before splicing.
 
 use anyhow::{Context, Result, bail};
-use avatar_unity_yaml::{EditableUnityFile, Scalar, UnityFile, parse_path};
+use avatar_unity_yaml::{EditableUnityFile, Scalar, UnityFile, parse_path, quote_scalar};
 
 use crate::scene::Scene;
 
@@ -180,7 +180,8 @@ impl PrefabRewriter {
             tr_id += 1;
         }
         let go_body = format!(
-            "GameObject:\n  m_ObjectHideFlags: 0\n  m_CorrespondingSourceObject: {{fileID: 0}}\n  m_PrefabInstance: {{fileID: 0}}\n  m_PrefabAsset: {{fileID: 0}}\n  serializedVersion: 6\n  m_Component:\n  - component: {{fileID: {tr_id}}}\n  m_Layer: 0\n  m_Name: {name}\n  m_TagString: Untagged\n  m_Icon: {{fileID: 0}}\n  m_NavMeshLayer: 0\n  m_StaticEditorFlags: 0\n  m_IsActive: 1\n"
+            "GameObject:\n  m_ObjectHideFlags: 0\n  m_CorrespondingSourceObject: {{fileID: 0}}\n  m_PrefabInstance: {{fileID: 0}}\n  m_PrefabAsset: {{fileID: 0}}\n  serializedVersion: 6\n  m_Component:\n  - component: {{fileID: {tr_id}}}\n  m_Layer: 0\n  m_Name: {}\n  m_TagString: Untagged\n  m_Icon: {{fileID: 0}}\n  m_NavMeshLayer: 0\n  m_StaticEditorFlags: 0\n  m_IsActive: 1\n",
+            quote_scalar(name)
         );
         let tr_body = format!(
             "Transform:\n  m_ObjectHideFlags: 0\n  m_CorrespondingSourceObject: {{fileID: 0}}\n  m_PrefabInstance: {{fileID: 0}}\n  m_PrefabAsset: {{fileID: 0}}\n  m_GameObject: {{fileID: {go_id}}}\n  m_LocalRotation: {{x: 0, y: 0, z: 0, w: 1}}\n  m_LocalPosition: {{x: 0, y: 0, z: 0}}\n  m_LocalScale: {{x: 1, y: 1, z: 1}}\n  m_Children: []\n  m_Father: {{fileID: {parent}}}\n  m_RootOrder: {root_order}\n  m_LocalEulerAnglesHint: {{x: 0, y: 0, z: 0}}\n"

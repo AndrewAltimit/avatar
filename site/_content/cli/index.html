@@ -83,6 +83,7 @@ avatar asset set Parameters.asset --path m_Name --value Params2 -o Parameters.as
       <tr><td><code>avatar anim-gen params / menu …</code></td><td>Emit <code>VRCExpressionParameters</code> / <code>VRCExpressionsMenu</code> assets from the command line.</td></tr>
       <tr><td><code>avatar anim-gen puppet …</code></td><td>Graft a radial-puppet dial into an <em>existing</em> avatar: splice a gated blend-tree layer into its FX controller and append the float param + menu control, by span-splice.</td></tr>
       <tr><td><code>avatar toggle --name Hat --toggle Armature/Head/Hat -o HatBundle/</code></td><td>The composite: a full ten-file toggle bundle &mdash; On/Off clips, two-state FX controller, params, menu, and guid-pinning <code>.meta</code>s.</td></tr>
+      <tr><td><code>avatar asset list &lt;file&gt;</code><br><code>avatar asset get &lt;file&gt; --path m_Name</code></td><td>Look before editing: a file's documents, or the value at a path.</td></tr>
       <tr><td><code>avatar asset set &lt;file&gt; --path m_Name --value X</code></td><td>Surgically edit an existing Unity asset (scalars, reference re-targets, structural edits) by span-splicing raw text &mdash; fileIDs/refs/formatting preserved.</td></tr>
     </tbody>
   </table>
