@@ -153,6 +153,8 @@ body.an-page .content { max-width: 1480px; }
 .an-chip .rank-badge { font-size: 0.8rem; }
 .an-chip-hero { border-color: var(--border-hi); }
 
+/* The report's cards and rows are not prose: drop the site-wide list bullets. */
+#an-results li::before, #pc-results li::before { content: none; }
 .an-issues { list-style: none; margin: 0.6rem 0; display: grid; gap: 0.45rem; }
 .an-issue-item {
   display: grid; grid-template-columns: auto 1fr; gap: 0.25rem 0.7rem; align-items: start;

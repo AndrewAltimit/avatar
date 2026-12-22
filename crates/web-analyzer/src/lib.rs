@@ -29,6 +29,8 @@ use avatar_mesh::RawMesh;
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
+pub mod project;
+
 pub mod math;
 
 use math::{Mat4, Quat, Vec3};

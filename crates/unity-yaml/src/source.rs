@@ -69,6 +69,11 @@ impl MemorySource {
         true
     }
 
+    /// Add every file of `other`, replacing files at the same path.
+    pub fn merge(&mut self, other: MemorySource) {
+        self.files.extend(other.files);
+    }
+
     pub fn len(&self) -> usize {
         self.files.len()
     }

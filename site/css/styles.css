@@ -1395,3 +1395,7 @@ a.card[href*="github.com"]::after {
 .an-details summary { cursor: pointer; color: var(--accent); font-size: 0.9rem; }
 .an-details p code { word-break: break-word; }
 .an-fineprint { color: var(--text-dim); font-size: 0.82rem; }
+
+/* A table row reached by link (e.g. a lint rule opened from a report). */
+tr:target > td { background: var(--accent-soft); }
+tr[id] { scroll-margin-top: 4rem; }

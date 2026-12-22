@@ -20,6 +20,11 @@ avatar-fbx = { path = "../fbx" }
 avatar-mesh = { path = "../mesh" }
 avatar-armature = { path = "../armature" }
 avatar-stats = { path = "../stats" }
+# The project checker: the CLI's lint + stats over an in-memory project.
+avatar-lint = { path = "../lint" }
+avatar-unity-yaml = { path = "../unity-yaml" }
+avatar-unitypackage = { path = "../unitypackage" }
+avatar-vpm = { path = "../vpm" }
 # Normal (not dev) dependency: `sample_fbx()` ships the synthetic humanoid to the browser so the
 # page has a "try a sample" button. Only the `fbx` feature (the in-code fbxcel writer) — no fs use
 # on that path, so it compiles for wasm32.

@@ -1,0 +1,18 @@
+/* Project checker page (project.html). Builds on the .an-* components in analyzer.css. */
+
+#pc-results li { max-width: none; }
+.pc-rule-head { display: flex; align-items: baseline; gap: 0.6rem; font-family: var(--font-mono); font-size: 0.85rem; }
+.pc-items { list-style: none; margin: 0.35rem 0 0; padding: 0; display: grid; gap: 0.4rem; }
+.pc-items li { margin: 0; overflow-wrap: anywhere; }
+.pc-file { display: block; width: fit-content; max-width: 100%; margin-top: 0.15rem; font-size: 0.76rem; overflow-wrap: anywhere; }
+.pc-items + .an-btn { margin-top: 0.5rem; }
+.pc-hint { margin-top: 0.45rem; color: var(--text-muted); font-size: 0.87rem; }
+.pc-toggle[aria-pressed="false"] { opacity: 0.5; text-decoration: line-through; }
+
+.pc-avatar { border: 1px solid var(--border); border-radius: 6px; background: var(--bg-card); padding: 0.7rem 0.9rem; margin: 0.6rem 0; }
+.pc-avatar summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; align-items: center; font-size: 0.85rem; color: var(--text-muted); }
+.pc-avatar summary::before { content: '▸'; color: var(--text-dim); }
+.pc-avatar[open] summary::before { content: '▾'; }
+.pc-avatar summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 3px; }
+.pc-avatar-name { flex: 1 1 14rem; min-width: 0; color: var(--text-strong); font-weight: 600; overflow-wrap: anywhere; }
+.pc-avatar .table-wrap { margin-top: 0.7rem; }
