@@ -23,13 +23,16 @@
  *   v.setMode('shaded'|'wireframe'|'uv'|'weights'|'normals');
  *   v.setOverlay('skeleton'|'grid'|'labels'|'autorotate', bool);
  *   v.highlightBone(index|null);            // select a joint from outside (e.g. the bone tree)
+ *   v.setMorph(channel, weight);            // blendshape preview: index into manifest.blendshapes, 0..1; combinable
+ *   v.resetMorphs();                        // every blendshape back to 0
+ *   v.focusFace() -> bool;                  // frame the Head bone; false if there is none
  *   v.resetView();                          // re-frame the camera from the bounds
  *   await v.applyTextures(library);         // library.find(relative, absolute, materialName, [{mesh, slot}]) -> { name, blob, via? } | null:
  *                                           // resolve external (non-embedded) textures from dropped files
  *   v.textureStatus() -> [{ index, name, path, kind: embedded|file|missing|none|error, source, width, height, alpha, thumb }]
  *   v.onTextures = status => {};            // fires whenever texture decoding settles
  *   v.screenshot() -> 'data:image/png;base64,…'
- *   v.getState()   -> { mode, overlays, selectedBone, stats }
+ *   v.getState()   -> { mode, overlays, selectedBone, stats, morphs }
  *   v.dispose();                            // tear down everything (canvas, GPU, listeners)
  *
  * The container gets `class="av-viewer"`; the toolbar, tooltip and stats readout are
@@ -239,7 +242,8 @@ export function createViewer(container, opts = {}) {
 
   // Per-load resources.
   let world = null;         // { group, meshes:[{mesh, meshIndex, shadedMat}], geoms, textures, mats, blobUrls,
-                            //   skeleton:{lines, joints, labels, positions, boneCount}, grid, bounds, manifest, skin:[] }
+                            //   skeleton:{lines, joints, labels, positions, boneCount}, grid, bounds, manifest, skin:[],
+                            //   geo:[{posAttr, nrmAttr, idx, nv, morph}], morphs: Map(channel → {mesh, weight, shape}), morphDirty: Set(mesh) }
 
   function showMessage(text, isError) {
     dom.message.textContent = text;
@@ -389,6 +393,7 @@ export function createViewer(container, opts = {}) {
       if (!loopRunning) return;
       rafId = requestAnimationFrame(tick);
       controls.update();
+      flushMorphs();
       renderer.render(scene, camera);
     };
     rafId = requestAnimationFrame(tick);
@@ -421,6 +426,159 @@ export function createViewer(container, opts = {}) {
   }
 
   function stopHover() { setHover(null); }
+
+  // --- blendshapes ----------------------------------------------------------------
+  // Morphing runs on the CPU, into the position/normal attributes every mode's material
+  // already draws from, and always starts from an untouched copy so nothing drifts. Only
+  // the vertices of the active shapes are visited. Changes are applied once per frame.
+
+  // Sparse deltas of one channel; the wasm object is freed as soon as its arrays are copied out.
+  function fetchShape(w, channel) {
+    const d = w.sceneView.blendshape_deltas(channel);
+    try { return { vertices: d.vertices(), offsets: d.offsets() }; } finally { d.free(); }
+  }
+
+  function setMorph(channel, weight) {
+    const w = world;
+    const info = w && w.manifest.blendshapes && w.manifest.blendshapes[channel];
+    if (!info || info.mesh == null || !info.control_points || !w.geo[info.mesh]) return false;
+    const v = Math.max(0, Math.min(1, Number(weight) || 0));
+    const cur = w.morphs.get(channel);
+    if ((cur ? cur.weight : 0) === v) return true;
+    if (v === 0) w.morphs.delete(channel);   // drops its deltas too: memory follows the active set
+    else if (cur) cur.weight = v;
+    else w.morphs.set(channel, { mesh: info.mesh, weight: v, shape: fetchShape(w, channel) });
+    w.morphDirty.add(info.mesh);
+    return true;
+  }
+
+  function flushMorphs() {
+    const w = world;
+    if (!w || !w.morphDirty.size) return;
+    for (const mi of w.morphDirty) applyMorphs(w, mi);
+    w.morphDirty.clear();
+    flushMorphNormals();
+  }
+
+  function applyMorphs(w, mi) {
+    const g = w.geo[mi];
+    const pos = g.posAttr.array;
+    if (!g.morph) {
+      g.morph = { basePos: pos.slice(), applied: [], normalsStale: [], topo: null };
+      // The cached bounding sphere is the rest pose's; a big shape may leave it.
+      for (const m of w.meshes) if (m.meshIndex === mi) m.mesh.frustumCulled = false;
+    }
+    const { basePos, applied } = g.morph;
+    for (const { vertices } of applied) {
+      for (let i = 0; i < vertices.length; i++) {
+        const o = vertices[i] * 3;
+        pos[o] = basePos[o]; pos[o + 1] = basePos[o + 1]; pos[o + 2] = basePos[o + 2];
+      }
+    }
+    const active = [];
+    for (const m of w.morphs.values()) {
+      if (m.mesh !== mi) continue;
+      const { vertices, offsets } = m.shape, k = m.weight;
+      for (let i = 0; i < vertices.length; i++) {
+        const o = vertices[i] * 3, d = i * 3;
+        pos[o] += k * offsets[d]; pos[o + 1] += k * offsets[d + 1]; pos[o + 2] += k * offsets[d + 2];
+      }
+      active.push(m.shape);
+    }
+    // Shapes whose triangles need new normals: those just undone and those just applied.
+    g.morph.normalsStale = [...new Set([...g.morph.normalsStale, ...applied, ...active])];
+    g.morph.applied = active;
+    g.posAttr.needsUpdate = true;
+  }
+
+  // The wireframe is unlit, so normals wait until a mode that shows them is active.
+  function flushMorphNormals() {
+    if (!world || state.mode === 'wireframe') return;
+    world.geo.forEach((g, mi) => {
+      if (g && g.morph && g.morph.normalsStale.length) {
+        if (g.nrmAttr) updateMorphNormals(g, mi);
+        g.morph.normalsStale = [];
+      }
+    });
+  }
+
+  // Vertex → triangle and vertex ↔ shared-normal group lookups, plus each group's rest normal.
+  // The wasm side emits every triangle corner as its own vertex, so a vertex has one triangle.
+  function morphTopology(g, mi) {
+    const { idx, nv } = g, basePos = g.morph.basePos;
+    const ntris = Math.floor(idx.length / 3);
+    const triOf = new Uint32Array(nv);
+    for (let t = 0; t < ntris; t++) for (let k = 0; k < 3; k++) triOf[idx[t * 3 + k]] = t;
+    let group = world.sceneView.normal_groups(mi);
+    if (group.length < nv) group = triOf;     // flat-shaded: each triangle on its own
+    let n = 0;
+    for (let v = 0; v < nv; v++) if (group[v] >= n) n = group[v] + 1;
+    const start = new Uint32Array(n + 1), members = new Uint32Array(nv);
+    for (let v = 0; v < nv; v++) start[group[v] + 1]++;
+    for (let i = 0; i < n; i++) start[i + 1] += start[i];
+    const fill = start.slice();
+    for (let v = 0; v < nv; v++) members[fill[group[v]]++] = v;
+    const rest = new Float32Array(n * 3);
+    for (let t = 0; t < ntris; t++) addFaceNormal(basePos, idx, t, group, rest, 1);
+    return { triOf, group, start, members, rest, change: new Float32Array(n * 3),
+      triSeen: new Uint8Array(ntris), groupSeen: new Uint8Array(n), baseNrm: g.nrmAttr.array.slice() };
+  }
+
+  // Add triangle t's area-weighted face normal (× sign) to the group of each of its corners.
+  function addFaceNormal(p, idx, t, group, out, sign) {
+    const a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+    const nx = (uy * vz - uz * vy) * sign, ny = (uz * vx - ux * vz) * sign, nz = (ux * vy - uy * vx) * sign;
+    for (let k = 0; k < 3; k++) {
+      const o = group[idx[t * 3 + k]] * 3;
+      out[o] += nx; out[o + 1] += ny; out[o + 2] += nz;
+    }
+  }
+
+  // Bend the original normals by how much the geometric normal around them turned, which keeps
+  // authored shading (hard edges, custom normals) that a plain recompute would flatten.
+  function updateMorphNormals(g, mi) {
+    const T = g.morph.topo || (g.morph.topo = morphTopology(g, mi));
+    const { triOf, group, start, members, rest, change, triSeen, groupSeen, baseNrm } = T;
+    const pos = g.posAttr.array, nrm = g.nrmAttr.array, idx = g.idx;
+    const tris = [], groups = [];
+    for (const { vertices } of g.morph.normalsStale) {
+      for (let i = 0; i < vertices.length; i++) {
+        const t = triOf[vertices[i]];
+        if (triSeen[t]) continue;
+        triSeen[t] = 1;
+        tris.push(t);
+        addFaceNormal(g.morph.basePos, idx, t, group, change, -1);
+        addFaceNormal(pos, idx, t, group, change, 1);
+        for (let k = 0; k < 3; k++) {
+          const gr = group[idx[t * 3 + k]];
+          if (!groupSeen[gr]) { groupSeen[gr] = 1; groups.push(gr); }
+        }
+      }
+    }
+    for (const gr of groups) {
+      const o = gr * 3;
+      const rx = rest[o], ry = rest[o + 1], rz = rest[o + 2];
+      const mx = rx + change[o], my = ry + change[o + 1], mz = rz + change[o + 2];
+      const rl = Math.hypot(rx, ry, rz), ml = Math.hypot(mx, my, mz);
+      const turned = rl > 0 && ml > 0 && (change[o] || change[o + 1] || change[o + 2]);
+      const dx = turned ? mx / ml - rx / rl : 0, dy = turned ? my / ml - ry / rl : 0, dz = turned ? mz / ml - rz / rl : 0;
+      for (let i = start[gr]; i < start[gr + 1]; i++) {
+        const v = members[i] * 3;
+        const bx = baseNrm[v], by = baseNrm[v + 1], bz = baseNrm[v + 2];
+        // Some exporters wind triangles against their normals: turn the same way regardless.
+        const side = bx * rx + by * ry + bz * rz < 0 ? -1 : 1;
+        const x = bx + side * dx, y = by + side * dy, z = bz + side * dz;
+        const l = turned ? Math.hypot(x, y, z) : 0;
+        nrm[v] = l > 0 ? x / l : bx; nrm[v + 1] = l > 0 ? y / l : by; nrm[v + 2] = l > 0 ? z / l : bz;
+      }
+      change[o] = change[o + 1] = change[o + 2] = 0;
+      groupSeen[gr] = 0;
+    }
+    for (const t of tris) triSeen[t] = 0;
+    g.nrmAttr.needsUpdate = true;
+  }
 
   function boundsOf(manifest, positionsList) {
     const b = manifest && manifest.bounds;
@@ -619,6 +777,8 @@ export function createViewer(container, opts = {}) {
       const colorArr = new Float32Array(nv * 3);
       const colorAttr = new THREE.BufferAttribute(colorArr, 3);
 
+      w.geo[mi] = { posAttr, nrmAttr, idx, nv, morph: null };
+
       const ntris = Math.floor(idx.length / 3);
       totalVerts += nv;
       totalTris += ntris;
@@ -748,9 +908,17 @@ export function createViewer(container, opts = {}) {
     w.grid = grid;
   }
 
-  function frameCamera() {
+  // The box around the head, or null if the rig has no Head bone. Sized from the avatar's height:
+  // the head's own vertices would include hair down to the knees.
+  function faceBounds() {
+    const head = world && (world.manifest.bones || []).find(b => b.humanoid === 'Head');
+    if (!head) return null;
+    const r = 0.075 * (world.bounds.max[1] - world.bounds.min[1]);
+    return { min: head.position.map(v => v - r), max: head.position.map(v => v + r) };
+  }
+
+  function frameCamera(b = world && world.bounds) {
     if (!world) return;
-    const b = world.bounds;
     const cx = (b.min[0] + b.max[0]) / 2, cy = (b.min[1] + b.max[1]) / 2, cz = (b.min[2] + b.max[2]) / 2;
     const sy = b.max[1] - b.min[1], sx = b.max[0] - b.min[0], sz = b.max[2] - b.min[2];
     const radius = Math.max(0.5 * Math.hypot(sx, sy, sz), 1e-3);
@@ -781,6 +949,7 @@ export function createViewer(container, opts = {}) {
       m.mesh.material = mat;
     }
     if (state.mode === 'weights') recolorWeights();
+    flushMorphNormals();
   }
 
   function recolorWeights() {
@@ -955,7 +1124,8 @@ export function createViewer(container, opts = {}) {
       if (!manifest && sceneView && typeof sceneView.manifest === 'function') manifest = JSON.parse(sceneView.manifest());
       freeWorld();
       showMessage('');
-      const w = { group: new THREE.Group(), meshes: [], geoms: [], mats: [], materials: [], textures: [], blobUrls: [], skin: [], skeleton: null, grid: null, bounds: null, manifest };
+      const w = { group: new THREE.Group(), meshes: [], geoms: [], mats: [], materials: [], textures: [], blobUrls: [], skin: [], skeleton: null, grid: null, bounds: null, manifest,
+        sceneView, geo: [], morphs: new Map(), morphDirty: new Set() };
       try {
         await buildMeshes(sceneView, manifest, w);
         buildSkeleton(manifest, w);
@@ -995,6 +1165,19 @@ export function createViewer(container, opts = {}) {
       selectBone(index, false);
     },
 
+    /** Blendshape preview: set channel (index into manifest.blendshapes) to weight 0..1. Channels
+     *  combine additively. Returns false if the channel has nothing to show. */
+    setMorph(channel, weight) { return setMorph(channel, weight); },
+
+    resetMorphs() { if (world) for (const c of [...world.morphs.keys()]) setMorph(c, 0); },
+
+    /** Frame the head, for blendshapes. Returns false (and does nothing) without a Head bone. */
+    focusFace() {
+      const b = faceBounds();
+      if (b) frameCamera(b);
+      return !!b;
+    },
+
     resetView() { frameCamera(); },
 
     /** Supply (or replace) the texture library and (re)try every unresolved material.
@@ -1016,12 +1199,14 @@ export function createViewer(container, opts = {}) {
 
     screenshot() {
       if (!renderer) return null;
+      flushMorphs();
       renderer.render(scene, camera);
       return renderer.domElement.toDataURL('image/png');
     },
 
     getState() {
-      return { mode: state.mode, overlays: { ...state.overlays }, selectedBone: state.selectedBone, stats: state.stats ? { ...state.stats } : null, loaded: state.loaded };
+      return { mode: state.mode, overlays: { ...state.overlays }, selectedBone: state.selectedBone, stats: state.stats ? { ...state.stats } : null, loaded: state.loaded,
+        morphs: world ? Object.fromEntries([...world.morphs].map(([c, m]) => [c, m.weight])) : {} };
     },
 
     dispose() {

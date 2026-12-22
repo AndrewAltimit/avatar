@@ -25,7 +25,9 @@ clear error — re-export as binary.
   read view), `meshes()` (every mesh's geometry + skin binding as `avatar_mesh::RawMesh`),
   `geometry_of_model(model_id)`, `blendshape_target_indexes(channel)` (the control points a morph
   channel deforms — join with `meshes()` for "which material slots does this blendshape touch";
-  backs `avatar fbx blendshapes`), and id-addressed mutators `rename_object`, `reparent_object`,
+  backs `avatar fbx blendshapes`), `morph_targets()` (every channel's sparse control-point deltas as
+  `MorphTarget`s; of a progressive channel only the full-weight shape, malformed entries skipped),
+  and id-addressed mutators `rename_object`, `reparent_object`,
   `set_global_setting_f64/i32`, `scale_object`, `set_polygon_materials` (per-polygon material-slot
   reassignment — backs `avatar fbx reslot`), then `to_bytes()` / `write(path)`.
 - `FbxObject`, `Connection`, `GlobalSettings`, `LocalTransform` — the typed pieces of the scene.
