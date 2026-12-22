@@ -116,9 +116,9 @@ apply Unity's default format choice, which can differ from the actual build — 
 ballpark, not an exact byte count. Textures that don't resolve are flagged in `not_evaluated` (both
 totals are then a lower bound).
 
-**Project scope:** each avatar is counted over the whole file that declares it (carries a VRC Avatar
-Descriptor) — accurate for the common "one avatar per prefab" case; a scene packing several avatars
-into one file would over-count.
+**Project scope:** an avatar is the GameObject carrying the VRC Avatar Descriptor and everything below it,
+so a scene's sun and camera, its props, and other avatars aren't charged to it. A file with several
+avatars gives one report each, named after their GameObjects.
 
 ### How PhysBone affected-transform & collision-check counts are resolved
 

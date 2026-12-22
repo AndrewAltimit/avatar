@@ -96,6 +96,7 @@ macro_rules! eprintln {
 
 mod cmd;
 mod project_input;
+mod project_materials;
 mod render_scene;
 mod texture;
 mod world;

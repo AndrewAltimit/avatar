@@ -23,8 +23,8 @@
 //! - **Constraint count & depth**, by tallying Unity and VRChat constraints and walking the
 //!   constraint→source graph for the longest chain of constraints that drive one another.
 //!
-//! Scope: each avatar is counted over the whole file that declares it — accurate for the common
-//! "one avatar per prefab" case. Nested prefab/model instances are *not* expanded: their content is
+//! Scope: the descriptor's GameObject and everything below it ([`avatars_in`]), so a scene's own light
+//! or a second avatar isn't charged to this one. Nested prefab/model instances are *not* expanded: their content is
 //! in other assets, so a report on a file that nests any says so in `not_evaluated`.
 
 use std::collections::{HashMap, HashSet};
@@ -40,7 +40,7 @@ use avatar_vrc_descriptor::dynamics::{
     Constraints, PhysBoneDynamics, VrcComponent, nested_instance_count, resolve_constraints,
     resolve_physbone_dynamics,
 };
-use avatar_vrc_descriptor::{AssetRef, VrcAsset, extract};
+use avatar_vrc_descriptor::{AssetRef, AvatarScope, avatars_in};
 
 use crate::texture::estimate_bytes;
 use crate::{Metric, MetricStat, PerfReport, Platform};
@@ -133,7 +133,7 @@ impl<'a> Resolver<'a> {
 }
 
 /// Compute performance stats for every avatar in the Unity project at or above `path`. Returns one
-/// [`PerfReport`] per prefab/scene that contains a VRC Avatar Descriptor; empty if none are found.
+/// [`PerfReport`] per VRC Avatar Descriptor in its prefabs and scenes; empty if there are none.
 pub fn analyze_project(path: &Path) -> Result<Vec<PerfReport>> {
     analyze_project_in(&DiskSource, &UnityProject::discover(path)?)
 }
@@ -159,12 +159,16 @@ pub fn analyze_project_in(
             return None;
         }
         let (file, failures) = UnityFile::parse_reporting(&text);
-        let label = avatar_label(&file)?;
-        Some((*path, file, failures.len(), label))
+        let avatars = avatars_in(&file);
+        (!avatars.is_empty()).then_some((*path, avatars, failures.len()))
     });
 
     let mut reports = Vec::new();
-    for (file_path, file, skipped, avatar) in avatars.into_iter().flatten() {
+    let avatars = avatars
+        .into_iter()
+        .flatten()
+        .flat_map(|(path, avatars, skipped)| avatars.into_iter().map(move |a| (path, a, skipped)));
+    for (file_path, AvatarScope { name, file, .. }, skipped) in avatars {
         let mut counts = Counts::of(&file);
         counts.unparsed_objects = skipped;
         let geometry = resolve_geometry(&file, &guids, &mut resolver);
@@ -173,7 +177,8 @@ pub fn analyze_project_in(
         let dynamics = resolve_physbone_dynamics(&file);
         let particles = resolve_particles(&file, &guids, &mut resolver);
         let constraints = resolve_constraints(&file);
-        let source = format!("{} ({avatar})", relative(&project.root, file_path));
+        let name = name.as_deref().unwrap_or("Avatar Descriptor");
+        let source = format!("{} ({name})", relative(&project.root, file_path));
         reports.push(counts.into_report(
             source,
             &geometry,
@@ -186,17 +191,6 @@ pub fn analyze_project_in(
     }
 
     Ok(reports)
-}
-
-/// The avatar's name if this file declares one (carries a VRC Avatar Descriptor), else `None`.
-fn avatar_label(file: &UnityFile) -> Option<String> {
-    extract(file).into_iter().find_map(|asset| match asset {
-        VrcAsset::Descriptor(d) => Some(
-            d.asset_name
-                .unwrap_or_else(|| "Avatar Descriptor".to_string()),
-        ),
-        _ => None,
-    })
 }
 
 /// The triangle side of an avatar, resolved through the project's mesh references.
@@ -756,7 +750,7 @@ MonoBehaviour:
     fn report() -> PerfReport {
         let file = UnityFile::parse(AVATAR).unwrap();
         assert!(
-            avatar_label(&file).is_some(),
+            !avatars_in(&file).is_empty(),
             "should detect the descriptor"
         );
         // No mesh/material guids in this fixture, so geometry and textures resolve to zero.
@@ -929,7 +923,7 @@ MonoBehaviour:
     fn file_without_descriptor_is_not_an_avatar() {
         let plain = "--- !u!137 &2\nSkinnedMeshRenderer:\n  m_Materials: []\n";
         let file = UnityFile::parse(plain).unwrap();
-        assert!(avatar_label(&file).is_none());
+        assert!(avatars_in(&file).is_empty());
     }
 
     // Two particle systems capped at 1000 and 200 — the first would only ever keep 30 alive, which

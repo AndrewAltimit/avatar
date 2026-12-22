@@ -21,7 +21,7 @@ use avatar_vrc_descriptor::dynamics::{
 use avatar_vrc_descriptor::{
     AssetRef, AvatarDescriptor, CONTROL_TYPE_SUB_MENU, ExpressionParameters, ExpressionsMenu,
     MAX_MENU_CONTROLS, MAX_PARAMETERS, SYNC_BUDGET_BITS, VISEME_COUNT, ValueType, VrcAsset,
-    extract,
+    avatars_in, extract,
 };
 use serde::Serialize;
 
@@ -408,25 +408,27 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
     // Mobile-shader advisory: only over files that actually declare an avatar, and each material
     // reported once no matter how many renderers use it.
     let mut reported_materials: BTreeSet<String> = BTreeSet::new();
-    let mut avatars_in: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut avatar_count: BTreeMap<&str, usize> = BTreeMap::new();
     for (file, _) in &descriptors {
-        *avatars_in.entry(file).or_default() += 1;
+        *avatar_count.entry(file).or_default() += 1;
     }
     for (file, parsed) in &prefab_scene_files {
-        if let Some(&avatars) = avatars_in.get(file.as_str()) {
-            check_unity_constraints(file, parsed, &mut diagnostics);
-            // A file's totals only describe an avatar if it is the only one in there.
-            if avatars == 1 {
-                check_mobile_caps(file, parsed, &mut diagnostics);
+        if let Some(&avatars) = avatar_count.get(file.as_str()) {
+            for avatar in avatars_in(parsed) {
+                check_unity_constraints(file, &avatar.file, &mut diagnostics);
+                // The totals only describe the avatar if they include nothing else.
+                if avatars == 1 || avatar.isolated {
+                    check_mobile_caps(file, &avatar.file, &mut diagnostics);
+                }
+                check_mobile_shaders(
+                    &avatar.file,
+                    &guid_to_path,
+                    source,
+                    &project.root,
+                    &mut reported_materials,
+                    &mut diagnostics,
+                );
             }
-            check_mobile_shaders(
-                parsed,
-                &guid_to_path,
-                source,
-                &project.root,
-                &mut reported_materials,
-                &mut diagnostics,
-            );
         }
     }
 

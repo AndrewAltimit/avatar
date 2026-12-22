@@ -42,7 +42,10 @@ The avatar loader (`crates/cli/src/render_scene.rs`):
    *cluster centroids in control-point space* (weights + control points are reliable; the bind
    matrices are not), so a model authored lying down, sideways, or upside down comes out standing.
    Non-humanoid rigs fall back to the file's declared `UpAxis`.
-4. **Textures** the avatar from its FBX-embedded materials: each mesh is split per material slot, and
+4. **Textures** the avatar. If the FBX sits in a Unity project, each slot is drawn with the `.mat` the
+   project gives it: from the renderer of the same name in the `--pose` prefab, else in the first
+   prefab or scene using the FBX (printed as `materials: from …`), else from the importer's material
+   remap. What that leaves open comes from the FBX-embedded materials: each mesh is split per material slot, and
    each slot's diffuse texture (an embedded `Content` blob, or a file resolved relative to the FBX)
    and diffuse colour are applied. Meshes without materials fall back to a per-submesh palette colour
    so parts stay visually distinct.
@@ -153,7 +156,7 @@ needs a display at runtime); `--no-default-features` drops it for a pure-offscre
 ## Verifying
 
 The output is a PNG you can open. The avatar path renders the real SDK2 avatar upright, undistorted,
-and **textured** from its embedded materials. The world path assembles real Unity scenes at correct
+and **textured** from its project's materials or its embedded ones. The world path assembles real Unity scenes at correct
 scale **and texture** (validated against the Cozy Cabin world) — geometrically faithful, shaded with
 base-colour textures (flat-lit, not shader-accurate) per the limitations above. Combined
 `--avatar --world` drops the avatar at the world's player-spawn point at human scale and frames on

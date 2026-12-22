@@ -62,6 +62,11 @@ impl TextureSet {
         idx
     }
 
+    /// Whether [`override_material`](Self::override_material) named this material.
+    pub fn is_overridden(&self, material: &str) -> bool {
+        self.overrides.contains_key(material)
+    }
+
     /// Resolve a texture from a file on disk (e.g. a Unity material's `_MainTex` asset).
     pub fn resolve_file(&mut self, path: &Path) -> Option<usize> {
         let key = format!("file:{}", path.display());

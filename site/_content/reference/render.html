@@ -47,7 +47,8 @@
     The model is <strong>auto-uprighted</strong> by aligning its hips&rarr;head axis to +Y, measured from
     cluster centroids in control-point space (weights + control points are reliable; the bind matrices are
     not) &mdash; a model authored lying down or sideways comes out standing. Non-humanoid rigs fall back to
-    the file's declared <code>UpAxis</code>. The avatar is textured from its FBX-embedded materials (per
+    the file's declared <code>UpAxis</code>. An FBX inside a Unity project is drawn with the
+    materials the project gives it; otherwise the avatar is textured from its FBX-embedded materials (per
     material slot, embedded blobs or files resolved relative to the FBX), and the camera auto-frames the
     bounds (<code>--yaw</code>/<code>--pitch</code> orbit).
   </p>
