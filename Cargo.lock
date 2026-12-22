@@ -247,15 +247,19 @@ dependencies = [
  "avatar-pose",
  "avatar-render",
  "avatar-stats",
+ "avatar-testkit",
  "avatar-unity-yaml",
  "avatar-unitypackage",
+ "avatar-vpm",
  "clap",
  "fbxcel",
+ "flate2",
  "glam",
  "image",
  "schemars",
  "serde",
  "serde_json",
+ "tar",
  "yaml-rust2",
 ]
 
@@ -430,6 +434,7 @@ name = "avatar-unitypackage"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "avatar-unity-yaml",
  "flate2",
  "serde",
  "tar",
@@ -441,6 +446,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "avatar-testkit",
+ "avatar-unity-yaml",
  "serde",
  "serde_json",
 ]

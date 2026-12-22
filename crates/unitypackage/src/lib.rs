@@ -28,6 +28,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use avatar_unity_yaml::MemorySource;
 use flate2::read::GzDecoder;
 use serde::Serialize;
 
@@ -177,6 +178,30 @@ impl UnityPackage {
     /// File entries only (those carrying asset bytes), ordered by GUID.
     pub fn files(&self) -> impl Iterator<Item = &Entry> {
         self.entries.values().filter(|e| e.is_file())
+    }
+
+    /// Consume the package into an in-memory project tree (`Assets/…` paths, each asset with its
+    /// `.meta` sidecar) that lint and stats read without extracting. Also returns the pathnames
+    /// left out as unsafe, by the same rule as [`extract`](Self::extract).
+    pub fn into_source(self) -> (MemorySource, Vec<String>) {
+        let mut source = MemorySource::default();
+        let mut skipped = Vec::new();
+        for entry in self.entries.into_values() {
+            let Some(path) = entry.pathname else {
+                continue;
+            };
+            if safe_join(Path::new(""), &path).is_none() {
+                skipped.push(path);
+                continue;
+            }
+            if let Some(meta) = entry.meta {
+                source.insert(&format!("{path}.meta"), meta);
+            }
+            if let Some(asset) = entry.asset {
+                source.insert(&path, asset);
+            }
+        }
+        (source, skipped)
     }
 
     /// Look up an entry by GUID.

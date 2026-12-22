@@ -108,6 +108,12 @@ impl FbxScene {
         Ok(Self::from_tree_ref(&tree, fbx_version_to_u32(version)))
     }
 
+    /// Parse a binary FBX scene from an in-memory byte buffer.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let (version, tree) = parse_tree(Cursor::new(bytes), "<bytes>")?;
+        Ok(Self::from_tree_ref(&tree, fbx_version_to_u32(version)))
+    }
+
     /// Build the flattened read view (objects, connections, settings) from an already-parsed tree.
     fn from_tree_ref(tree: &Tree, version: u32) -> Self {
         let root = tree.root();

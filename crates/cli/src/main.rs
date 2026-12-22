@@ -32,6 +32,7 @@
 use std::process::ExitCode;
 
 mod cmd;
+mod project_input;
 mod render_scene;
 mod texture;
 mod world;

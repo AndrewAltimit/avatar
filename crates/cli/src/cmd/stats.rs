@@ -9,7 +9,7 @@ use crate::cmd::emit_report;
 
 #[derive(Args, Debug)]
 pub struct StatsArgs {
-    /// Path to a binary FBX file, or a Unity project (or any path inside one).
+    /// Path to a binary FBX file, a `.unitypackage`, or a Unity project (or any path inside one).
     path: PathBuf,
     /// Emit a machine-readable JSON report instead of human-readable text.
     #[arg(long)]
@@ -39,7 +39,7 @@ pub fn stats(args: &StatsArgs) -> Result<()> {
         return emit_report(args.output.as_deref(), &text);
     }
 
-    let reports = avatar_stats::analyze_project(&args.path)?;
+    let reports = crate::project_input::stats(&args.path)?;
     if args.json {
         let text = serde_json::to_string_pretty(&reports)?;
         return emit_report(args.output.as_deref(), &text);

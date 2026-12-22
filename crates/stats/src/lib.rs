@@ -34,7 +34,7 @@ use serde::Serialize;
 
 mod project;
 mod texture;
-pub use project::analyze_project;
+pub use project::{analyze_project, analyze_project_in};
 
 /// One mebibyte, the unit VRChat's Texture Memory limits are quoted in.
 const MIB: u64 = 1024 * 1024;

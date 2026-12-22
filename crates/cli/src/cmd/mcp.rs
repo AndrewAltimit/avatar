@@ -47,7 +47,7 @@ pub fn build_server() -> Server {
             "One-shot consolidated snapshot of an avatar asset. For an FBX: structure + humanoid-\
              armature analysis + geometry performance. For a Unity project (or a path inside one): \
              SDK3 lint + per-avatar performance. Read-only. Best first call to understand an asset.",
-            path_schema("Path to a binary .fbx file, or a Unity project directory (or any path inside one)."),
+            path_schema("Path to a binary .fbx file, a .unitypackage, or a Unity project directory (or any path inside one)."),
             Box::new(|args| {
                 let path = arg_existing_path(args, "path")?;
                 let report = crate::cmd::describe::build(&path)
@@ -57,14 +57,13 @@ pub fn build_server() -> Server {
         ))
         .tool(Tool::new(
             "avatar_lint",
-            "Lint a Unity/VRChat project for SDK3 compliance (VRC001–VRC052): expression \
+            "Lint a Unity/VRChat project for SDK3 compliance (VRC001–VRC062): expression \
              parameters/menus, the avatar descriptor, animator controllers, PhysBones, and VPM info. \
              Returns the structured LintReport (diagnostics with code, severity, file, and hint).",
-            path_schema("Path to a Unity project directory (or any path inside one)."),
+            path_schema("Path to a Unity project directory (or any path inside one), or a .unitypackage."),
             Box::new(|args| {
                 let path = arg_existing_path(args, "path")?;
-                let report = avatar_lint::run(&path)
-                    .with_context(|| format!("linting project at {}", path.display()))?;
+                let report = crate::project_input::lint(&path)?;
                 to_json(&report)
             }),
         ))
@@ -73,7 +72,7 @@ pub fn build_server() -> Server {
             "Estimate the VRChat performance ranking. For an .fbx: geometry side (triangles, meshes, \
              material slots, bones). For a project: one report per avatar including component-side \
              metrics (PhysBones, particles, constraints, texture memory).",
-            path_schema("Path to a binary .fbx file, or a Unity project directory (or any path inside one)."),
+            path_schema("Path to a binary .fbx file, a .unitypackage, or a Unity project directory (or any path inside one)."),
             Box::new(|args| {
                 let path = arg_existing_path(args, "path")?;
                 if is_fbx(&path) {
@@ -81,8 +80,7 @@ pub fn build_server() -> Server {
                         .with_context(|| format!("analyzing FBX geometry of {}", path.display()))?;
                     to_json(&report)
                 } else {
-                    let reports = avatar_stats::analyze_project(&path)
-                        .with_context(|| format!("analyzing project avatars at {}", path.display()))?;
+                    let reports = crate::project_input::stats(&path)?;
                     to_json(&reports)
                 }
             }),

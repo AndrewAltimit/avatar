@@ -38,11 +38,11 @@ struct ImageInfo {
 /// it).
 pub(crate) fn estimate_bytes(
     image_path: &Path,
+    image: &[u8],
     meta_text: &str,
     platform: Platform,
 ) -> Option<u64> {
-    let bytes = std::fs::read(image_path).ok()?;
-    let info = read_image_info(image_path, &bytes)?;
+    let info = read_image_info(image_path, image)?;
     let settings = ImportSettings::from_meta(meta_text, platform);
 
     let (w, h) = scaled_dims(info.width, info.height, settings.max_texture_size);
@@ -425,8 +425,14 @@ TextureImporter:
     textureCompression: 1
     textureFormat: -1
 ";
-        let pc = estimate_bytes(&path, meta, Platform::Pc).unwrap();
-        let android = estimate_bytes(&path, meta, Platform::Android).unwrap();
+        let pc = estimate_bytes(&path, &std::fs::read(&path).unwrap(), meta, Platform::Pc).unwrap();
+        let android = estimate_bytes(
+            &path,
+            &std::fs::read(&path).unwrap(),
+            meta,
+            Platform::Android,
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
         let px = 1024.0_f64 * 1024.0 * (4.0 / 3.0);
@@ -458,7 +464,13 @@ TextureImporter:
     maxTextureSize: 1024
     textureFormat: 51
 ";
-        let android = estimate_bytes(&path, meta, Platform::Android).unwrap();
+        let android = estimate_bytes(
+            &path,
+            &std::fs::read(&path).unwrap(),
+            meta,
+            Platform::Android,
+        )
+        .unwrap();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
 
         // Capped to 1024², ASTC 8x8 (16/64 = 0.25 bpp), no mipmaps.

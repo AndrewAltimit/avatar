@@ -18,6 +18,7 @@ schemars = { workspace = true, optional = true }
 glam.workspace = true
 # Unity YAML reader, used by the render command's world-scene parser.
 avatar-unity-yaml = { path = "../unity-yaml" }
+avatar-vpm = { path = "../vpm" }
 yaml-rust2.workspace = true
 avatar-fbx = { path = "../fbx" }
 avatar-armature = { path = "../armature" }
@@ -58,3 +59,7 @@ schema = [
 [dev-dependencies]
 # Used only to synthesize binary FBX fixtures in-memory for the CLI exit-code tests.
 fbxcel = { version = "0.9", features = ["tree", "writer"] }
+# Exports a fixture project as an in-memory `.unitypackage`.
+flate2.workspace = true
+tar.workspace = true
+avatar-testkit = { path = "../testkit" }

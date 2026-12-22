@@ -26,6 +26,9 @@ use yaml_rust2::YamlLoader;
 pub mod edit;
 pub use edit::{EditableUnityFile, Scalar, Seg, parse_path};
 
+pub mod source;
+pub use source::{DiskSource, MemorySource, ProjectSource, par_map};
+
 /// One document within a Unity YAML file.
 #[derive(Debug, Clone)]
 pub struct UnityDocument {
@@ -361,11 +364,13 @@ fn md4(data: &[u8]) -> [u8; 16] {
     out
 }
 
-/// Recursively collect every file under `root` (directories are descended, not emitted). Returns
-/// an empty vec if `root` is unreadable.
+/// Recursively collect every file under `root` (directories are descended, not emitted), in sorted
+/// path order so reports don't depend on the filesystem's enumeration order. Returns an empty vec
+/// if `root` is unreadable.
 pub fn walk_assets(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     walk_into(root, &mut out);
+    out.sort_unstable();
     out
 }
 
@@ -375,7 +380,12 @@ fn walk_into(dir: &Path, out: &mut Vec<PathBuf>) {
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        // The directory listing already carries the type; only a symlink needs a stat to follow it.
+        let is_dir = match entry.file_type() {
+            Ok(t) if !t.is_symlink() => t.is_dir(),
+            _ => path.is_dir(),
+        };
+        if is_dir {
             walk_into(&path, out);
         } else {
             out.push(path);
@@ -387,19 +397,25 @@ fn walk_into(dir: &Path, out: &mut Vec<PathBuf>) {
 /// to the asset it describes (the `.meta` path with the trailing `.meta` stripped). A
 /// `Foo.fbx.meta` describes `Foo.fbx`; references elsewhere point at it by this guid.
 pub fn build_guid_index(files: &[PathBuf]) -> HashMap<String, PathBuf> {
-    let mut index = HashMap::new();
-    for path in files {
-        if path.extension().is_none_or(|e| e != "meta") {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        if let Some(guid) = meta_guid(&text) {
-            index.insert(guid, path.with_extension("")); // strip ".meta"
-        }
-    }
-    index
+    build_guid_index_in(&DiskSource, files)
+}
+
+/// [`build_guid_index`] over any [`ProjectSource`].
+pub fn build_guid_index_in(
+    source: &dyn ProjectSource,
+    files: &[PathBuf],
+) -> HashMap<String, PathBuf> {
+    let metas: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|e| e == "meta"))
+        .collect();
+    par_map(&metas, |path| {
+        let guid = meta_guid(&source.read_text(path)?)?;
+        Some((guid, path.with_extension(""))) // strip ".meta"
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// A `path` rendered relative to `root` (falling back to the full path if it isn't under `root`),

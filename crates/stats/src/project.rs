@@ -35,7 +35,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 use avatar_fbx::FbxDocument;
 use avatar_unity_yaml::{
-    UnityFile, Yaml, build_guid_index, field_f64, field_i64, meta_path, relative, walk_assets,
+    DiskSource, ProjectSource, UnityFile, Yaml, build_guid_index_in, field_f64, field_i64,
+    meta_path, par_map, relative,
 };
 use avatar_vpm::UnityProject;
 use avatar_vrc_descriptor::{AssetRef, VrcAsset, extract};
@@ -61,49 +62,105 @@ type MaterialCache = HashMap<String, Vec<String>>;
 type TextureCache = HashMap<String, Option<(u64, u64)>>;
 
 /// The shared, per-project resolution caches threaded through every avatar in one analysis.
-#[derive(Default)]
-struct Resolver {
+struct Resolver<'a> {
+    source: &'a dyn ProjectSource,
     triangles: TriangleCache,
     materials: MaterialCache,
     textures: TextureCache,
 }
 
+impl<'a> Resolver<'a> {
+    fn new(source: &'a dyn ProjectSource) -> Self {
+        Resolver {
+            source,
+            triangles: TriangleCache::default(),
+            materials: MaterialCache::default(),
+            textures: TextureCache::default(),
+        }
+    }
+
+    /// Triangle count of an FBX, loaded at most once per path.
+    fn fbx_triangles(&mut self, path: &Path) -> Option<u64> {
+        if let Some(cached) = self.triangles.get(path) {
+            return *cached;
+        }
+        let count = (|| {
+            let doc = FbxDocument::from_bytes(&self.source.read(path).ok()?).ok()?;
+            let meshes = doc.meshes().ok()?;
+            Some(meshes.iter().map(|m| (m.indices.len() / 3) as u64).sum())
+        })();
+        self.triangles.insert(path.to_path_buf(), count);
+        count
+    }
+
+    /// The texture GUIDs a material (by guid) references, via its `m_SavedProperties.m_TexEnvs`.
+    fn material_textures(&mut self, mat_guid: &str, guids: &GuidIndex) -> &[String] {
+        let source = self.source;
+        self.materials
+            .entry(mat_guid.to_string())
+            .or_insert_with(|| {
+                guids
+                    .get(mat_guid)
+                    .and_then(|path| source.read_text(path))
+                    .and_then(|text| UnityFile::parse(&text).ok())
+                    .map(|file| texture_guids_of_material(&file))
+                    .unwrap_or_default()
+            })
+    }
+
+    /// Estimated `(PC, Android)` VRAM (bytes) for a texture by guid, computed once and cached.
+    fn texture_bytes(&mut self, tex_guid: &str, guids: &GuidIndex) -> Option<(u64, u64)> {
+        if let Some(cached) = self.textures.get(tex_guid) {
+            return *cached;
+        }
+        let bytes = guids.get(tex_guid).and_then(|image_path| {
+            // The import settings live in the sibling `<image>.meta`; defaults if it's absent.
+            let meta = self
+                .source
+                .read_text(&meta_path(image_path))
+                .unwrap_or_default();
+            let image = self.source.read(image_path).ok()?;
+            // Both platforms share the same image; they differ only in compression format.
+            let pc = estimate_bytes(image_path, &image, &meta, Platform::Pc)?;
+            let android = estimate_bytes(image_path, &image, &meta, Platform::Android)?;
+            Some((pc, android))
+        });
+        self.textures.insert(tex_guid.to_string(), bytes);
+        bytes
+    }
+}
+
 /// Compute performance stats for every avatar in the Unity project at or above `path`. Returns one
 /// [`PerfReport`] per prefab/scene that contains a VRC Avatar Descriptor; empty if none are found.
 pub fn analyze_project(path: &Path) -> Result<Vec<PerfReport>> {
-    let project = UnityProject::discover(path)?;
+    analyze_project_in(&DiskSource, &UnityProject::discover(path)?)
+}
 
-    let assets = project.assets_dir();
-    let files = if assets.is_dir() {
-        walk_assets(&assets)
-    } else {
-        Vec::new()
-    };
+/// [`analyze_project`] over any [`ProjectSource`] — e.g. an unextracted `.unitypackage`.
+pub fn analyze_project_in(
+    source: &dyn ProjectSource,
+    project: &UnityProject,
+) -> Result<Vec<PerfReport>> {
+    let files = source.walk(&project.assets_dir());
+    let guids = build_guid_index_in(source, &files);
+    let mut resolver = Resolver::new(source);
 
-    let guids = build_guid_index(&files);
-    let mut resolver = Resolver::default();
+    let candidates: Vec<&PathBuf> = files.iter().filter(|p| is_scene_or_prefab(p)).collect();
+    // Only avatar-defining files are kept; the rest are dropped as soon as they are parsed.
+    let avatars = par_map(&candidates, |path| {
+        let file = UnityFile::parse(&source.read_text(path)?).ok()?;
+        let label = avatar_label(&file)?;
+        Some((*path, file, label))
+    });
 
     let mut reports = Vec::new();
-    for file_path in &files {
-        if !is_scene_or_prefab(file_path) {
-            continue;
-        }
-        let Ok(text) = std::fs::read_to_string(file_path) else {
-            continue;
-        };
-        let Ok(file) = UnityFile::parse(&text) else {
-            continue;
-        };
-        let Some(avatar) = avatar_label(&file) else {
-            continue; // not an avatar-defining file.
-        };
-
+    for (file_path, file, avatar) in avatars.into_iter().flatten() {
         let counts = Counts::of(&file);
-        let geometry = resolve_geometry(&file, &guids, &mut resolver.triangles);
+        let geometry = resolve_geometry(&file, &guids, &mut resolver);
         let texture_memory = resolve_texture_memory(&file, &guids, &mut resolver);
         let bones = bone_count(&file);
         let dynamics = resolve_physbone_dynamics(&file);
-        let particles = resolve_particles(&file, &guids, &mut resolver.triangles);
+        let particles = resolve_particles(&file, &guids, &mut resolver);
         let constraints = resolve_constraints(&file);
         let source = format!("{} ({avatar})", relative(&project.root, file_path));
         reports.push(counts.into_report(
@@ -143,7 +200,7 @@ struct Geometry {
 /// Resolve every renderer's mesh reference to its source FBX and sum triangles. Skinned mesh
 /// renderers (class 137) carry `m_Mesh` directly; mesh renderers (class 23) read it from the
 /// sibling mesh filter (class 33), so both `m_Mesh`-bearing classes are gathered.
-fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCache) -> Geometry {
+fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, resolver: &mut Resolver) -> Geometry {
     let mut seen_files: HashSet<PathBuf> = HashSet::new();
     let mut triangles = 0u64;
     let mut unresolved = 0usize;
@@ -160,7 +217,7 @@ fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCac
             Some(path) if is_fbx(path) => {
                 // Count each distinct source FBX once (its triangles cover all its sub-meshes).
                 if seen_files.insert(path.clone()) {
-                    match fbx_triangles(path, cache) {
+                    match resolver.fbx_triangles(path) {
                         Some(n) => triangles += n,
                         None => unresolved += 1, // FBX failed to load/parse.
                     }
@@ -174,20 +231,6 @@ fn resolve_geometry(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCac
         triangles,
         unresolved_meshes: unresolved,
     }
-}
-
-/// Triangle count of an FBX, loaded at most once per path.
-fn fbx_triangles(path: &Path, cache: &mut TriangleCache) -> Option<u64> {
-    if let Some(cached) = cache.get(path) {
-        return *cached;
-    }
-    let count = (|| {
-        let doc = FbxDocument::load(path).ok()?;
-        let meshes = doc.meshes().ok()?;
-        Some(meshes.iter().map(|m| (m.indices.len() / 3) as u64).sum())
-    })();
-    cache.insert(path.to_path_buf(), count);
-    count
 }
 
 /// VRChat's bone count: distinct bone transforms across all skinned mesh renderers (`m_Bones`).
@@ -452,7 +495,7 @@ struct Particles {
 /// (`m_RenderMode: 4`), the polygon cost is the triangles of its `m_Mesh` (resolved to a source FBX
 /// via the `.meta` index, like [`resolve_geometry`]) × the sibling system's live-particle count.
 /// `TrailModule`/`CollisionModule` `enabled: 1` increment the flag counters.
-fn resolve_particles(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCache) -> Particles {
+fn resolve_particles(file: &UnityFile, guids: &GuidIndex, resolver: &mut Resolver) -> Particles {
     let mut total = 0u64;
     let mut unparsed = 0usize;
     let mut trail_systems = 0u64;
@@ -508,7 +551,7 @@ fn resolve_particles(file: &UnityFile, guids: &GuidIndex, cache: &mut TriangleCa
             .and_then(|go| particles_on_gameobject.get(&go).copied())
             .unwrap_or(0);
         match mesh.guid.as_deref().and_then(|g| guids.get(g)) {
-            Some(path) if is_fbx(path) => match fbx_triangles(path, cache) {
+            Some(path) if is_fbx(path) => match resolver.fbx_triangles(path) {
                 Some(tris) => mesh_particle_triangles += tris.saturating_mul(particles),
                 None => unresolved_mesh_particles += 1, // FBX failed to load/parse.
             },
@@ -770,7 +813,7 @@ fn resolve_texture_memory(
     // Distinct textures across those materials.
     let mut texture_guids: HashSet<String> = HashSet::new();
     for mat_guid in &material_guids {
-        for tex in material_textures(mat_guid, guids, &mut resolver.materials) {
+        for tex in resolver.material_textures(mat_guid, guids) {
             texture_guids.insert(tex.clone());
         }
     }
@@ -779,7 +822,7 @@ fn resolve_texture_memory(
     let mut android_bytes = 0u64;
     let mut unresolved = 0usize;
     for tex_guid in &texture_guids {
-        match texture_bytes(tex_guid, guids, &mut resolver.textures) {
+        match resolver.texture_bytes(tex_guid, guids) {
             Some((pc, android)) => {
                 pc_bytes += pc;
                 android_bytes += android;
@@ -793,24 +836,6 @@ fn resolve_texture_memory(
         android_bytes,
         unresolved,
     }
-}
-
-/// The texture GUIDs a material (by guid) references, via its `m_SavedProperties.m_TexEnvs`.
-fn material_textures<'a>(
-    mat_guid: &str,
-    guids: &GuidIndex,
-    cache: &'a mut MaterialCache,
-) -> &'a [String] {
-    if !cache.contains_key(mat_guid) {
-        let textures = guids
-            .get(mat_guid)
-            .and_then(|path| std::fs::read_to_string(path).ok())
-            .and_then(|text| UnityFile::parse(&text).ok())
-            .map(|file| texture_guids_of_material(&file))
-            .unwrap_or_default();
-        cache.insert(mat_guid.to_string(), textures);
-    }
-    &cache[mat_guid]
 }
 
 /// Extract every assigned texture's guid from a parsed `.mat` file's `m_TexEnvs`.
@@ -838,27 +863,6 @@ fn texture_guids_of_material(file: &UnityFile) -> Vec<String> {
         }
     }
     out
-}
-
-/// Estimated `(PC, Android)` VRAM (bytes) for a texture by guid, computed once and cached.
-fn texture_bytes(
-    tex_guid: &str,
-    guids: &GuidIndex,
-    cache: &mut TextureCache,
-) -> Option<(u64, u64)> {
-    if let Some(cached) = cache.get(tex_guid) {
-        return *cached;
-    }
-    let bytes = guids.get(tex_guid).and_then(|image_path| {
-        // The import settings live in the sibling `<image>.meta`; default settings if it's absent.
-        let meta_text = std::fs::read_to_string(meta_path(image_path)).unwrap_or_default();
-        // Both platforms share the same image read; differ only in compression format.
-        let pc = estimate_bytes(image_path, &meta_text, Platform::Pc)?;
-        let android = estimate_bytes(image_path, &meta_text, Platform::Android)?;
-        Some((pc, android))
-    });
-    cache.insert(tex_guid.to_string(), bytes);
-    bytes
 }
 
 /// Component tallies for one avatar.
@@ -1116,7 +1120,8 @@ MonoBehaviour:
         };
         let bones = bone_count(&file);
         let dynamics = resolve_physbone_dynamics(&file);
-        let particles = resolve_particles(&file, &GuidIndex::new(), &mut TriangleCache::new());
+        let particles =
+            resolve_particles(&file, &GuidIndex::new(), &mut Resolver::new(&DiskSource));
         let constraints = resolve_constraints(&file);
         Counts::of(&file).into_report(
             "Avatar.prefab (Avatar)".into(),
@@ -1310,7 +1315,7 @@ ParticleSystem:
     /// Resolve particles with no project context (empty guid index + fresh cache) — used by the
     /// tests that exercise only the live-particle estimate and the flag tallies.
     fn particles_of(file: &UnityFile) -> Particles {
-        resolve_particles(file, &GuidIndex::new(), &mut TriangleCache::new())
+        resolve_particles(file, &GuidIndex::new(), &mut Resolver::new(&DiskSource))
     }
 
     #[test]
@@ -1367,10 +1372,10 @@ ParticleSystemRenderer:
         let fbx = PathBuf::from("/Assets/particle.fbx");
         let mut guids = GuidIndex::new();
         guids.insert("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(), fbx.clone());
-        let mut cache = TriangleCache::new();
-        cache.insert(fbx, Some(12));
+        let mut resolver = Resolver::new(&DiskSource);
+        resolver.triangles.insert(fbx, Some(12));
 
-        let p = resolve_particles(&file, &guids, &mut cache);
+        let p = resolve_particles(&file, &guids, &mut resolver);
         assert_eq!(p.total, 20, "10/s × 2s, under the cap");
         assert_eq!(
             p.mesh_particle_triangles, 240,
@@ -1579,7 +1584,8 @@ PositionConstraint:
             unresolved: 0,
         };
         let dynamics = resolve_physbone_dynamics(&file);
-        let particles = resolve_particles(&file, &GuidIndex::new(), &mut TriangleCache::new());
+        let particles =
+            resolve_particles(&file, &GuidIndex::new(), &mut Resolver::new(&DiskSource));
         let constraints = resolve_constraints(&file);
         let r = Counts::of(&file).into_report(
             "A.prefab (Avatar)".into(),
