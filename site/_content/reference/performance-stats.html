@@ -24,12 +24,12 @@ avatar stats path/to/UnityProject --json</code></div>
   <h2>Components (from a project)</h2>
   <p>
     <code>analyze_project</code> measures per-avatar components: PhysBones, colliders, contacts, particles,
-    lights, renderers, constraints. Most are matched by <strong>stable Unity class id</strong>; the VRChat
+    lights, renderers, raycasts, constraints. Most are matched by <strong>stable Unity class id</strong>; the VRChat
     dynamics and constraint components are MonoBehaviours whose script GUID changes across SDK versions, so
     they're recognized <strong>structurally</strong> by their distinctive serialized fields
     (<code>collisionTags</code> &rArr; Contact, <code>bonesAsSpheres</code>/<code>insideBounds</code> &rArr;
     PhysBone collider, <code>endpointPosition</code>/<code>multiChildType</code> &rArr; PhysBone, a
-    <code>Sources</code> list with a <code>TargetTransform</code> &rArr; VRChat constraint). A project path
+    <code>Sources</code> map with a <code>TargetTransform</code> &rArr; VRChat constraint). A project path
     additionally resolves:
   </p>
   <ul>
@@ -37,15 +37,16 @@ avatar stats path/to/UnityProject --json</code></div>
     <li><strong>Bones</strong> &mdash; distinct <code>m_Bones</code> transforms.</li>
     <li><strong>Texture memory for PC <em>and</em> Android</strong> &mdash; renderer &rarr; material &rarr; texture chain; per-texture VRAM estimated from image-header dimensions + the <code>.meta</code> <code>TextureImporter</code> per-platform format (DXT/BC vs ASTC/ETC2). An estimate, since the imported GPU format isn't knowable offline.</li>
     <li><strong>PhysBone affected-transform &amp; collision-check counts</strong> &mdash; walking the hierarchy under each PhysBone's <code>rootTransform</code> (descendants minus <code>ignoreTransforms</code>, plus an endpoint per chain tip, &times; assigned colliders).</li>
-    <li><strong>Total particles</strong> &mdash; per <code>ParticleSystem</code>, VRChat's own ceiling <code>min(maxParticles, ceil(rate &times; lifetime))</code>, summed; MinMaxCurves are read by their constant term (bursts and sub-emitters approximated, so burst-heavy effects read low).</li>
-    <li><strong>Mesh-particle polygons</strong> &mdash; each Mesh-render-mode <code>ParticleSystemRenderer</code> (paired to its system by GameObject) resolves its mesh to a source FBX and multiplies its triangles by the system's live-particle estimate. <strong>Trail</strong> and <strong>collision</strong> flags are read off <code>TrailModule</code>/<code>CollisionModule</code> <code>enabled</code>.</li>
-    <li><strong>Constraints</strong> &mdash; Unity built-in constraint class ids 320&ndash;325 + VRChat constraint MonoBehaviours; depth = longest constraint&rarr;source chain via a memoized, cycle-safe walk (depth reported only when every source slot resolves).</li>
+    <li><strong>Total particles</strong> &mdash; VRChat's definition: the sum of every <code>ParticleSystem</code>'s max particles.</li>
+    <li><strong>Mesh-particle polygons</strong> &mdash; each Mesh-render-mode <code>ParticleSystemRenderer</code> (paired to its system by GameObject) resolves its mesh to a source FBX and multiplies its triangles by the system's max particles. <strong>Trail</strong> and <strong>collision</strong> are yes/no: does any system enable <code>TrailModule</code>/<code>CollisionModule</code>?</li>
+    <li><strong>Constraints</strong> &mdash; Unity's built-in constraint classes + VRChat constraint MonoBehaviours; depth = longest constraint&rarr;source chain via a memoized, cycle-safe walk (depth reported only when every source slot resolves).</li>
   </ul>
   <div class="hint">
-    Everything either source can reproduce from the files is measured &mdash; the project view's
-    <code>not_evaluated</code> list is empty by default. An individual metric adds a note there only when its
-    inputs were incomplete (an unparseable particle module, a mesh that resolves to a non-FBX source, an
-    unresolvable constraint chain), marking the value as a lower bound rather than silently dropping it.
+    <code>not_evaluated</code> lists what the rank doesn't account for. VRChat also ranks Bounds Size, Face
+    Tracking Operations, Forwarded Parameters, and Total Cloth Vertices, which aren't measured. A measured
+    metric adds a note when its inputs were incomplete, marking the value as a lower bound. And nested
+    prefab/model instances are <strong>not expanded</strong> &mdash; an avatar dragged into a scene from its FBX
+    keeps its renderers and bones in the FBX &mdash; so such a report says how many it did not look into.
   </div>
 </section>
 
@@ -72,15 +73,16 @@ avatar stats path/to/UnityProject --json</code></div>
       <tr><td>Contacts</td><td>8</td><td>16</td><td>24</td><td>32</td></tr>
       <tr><td>Particle Systems</td><td>0</td><td>4</td><td>8</td><td>16</td></tr>
       <tr><td>Total Particles</td><td>0</td><td>300</td><td>1,000</td><td>2,500</td></tr>
-      <tr><td>Mesh Particle Polygons &dagger;</td><td>0</td><td>2,000</td><td>20,000</td><td>50,000</td></tr>
-      <tr><td>Particle Trails</td><td>0</td><td>0</td><td>0</td><td>1</td></tr>
-      <tr><td>Particle Collision</td><td>0</td><td>0</td><td>0</td><td>1</td></tr>
+      <tr><td>Mesh Particle Polygons</td><td>0</td><td>1,000</td><td>2,000</td><td>5,000</td></tr>
+      <tr><td>Particle Trails</td><td>0</td><td>0</td><td>1</td><td>1</td></tr>
+      <tr><td>Particle Collision</td><td>0</td><td>0</td><td>1</td><td>1</td></tr>
       <tr><td>Constraints</td><td>100</td><td>250</td><td>300</td><td>350</td></tr>
       <tr><td>Constraint Depth</td><td>20</td><td>50</td><td>80</td><td>100</td></tr>
       <tr><td>Lights</td><td>0</td><td>0</td><td>0</td><td>1</td></tr>
       <tr><td>Audio Sources</td><td>1</td><td>4</td><td>8</td><td>8</td></tr>
       <tr><td>Trail Renderers</td><td>1</td><td>2</td><td>4</td><td>8</td></tr>
       <tr><td>Line Renderers</td><td>1</td><td>2</td><td>4</td><td>8</td></tr>
+      <tr><td>Raycasts</td><td>1</td><td>4</td><td>8</td><td>15</td></tr>
       <tr><td>Cloths</td><td>0</td><td>1</td><td>1</td><td>1</td></tr>
       <tr><td>Physics Colliders</td><td>0</td><td>1</td><td>8</td><td>8</td></tr>
       <tr><td>Physics Rigidbodies</td><td>0</td><td>1</td><td>8</td><td>8</td></tr>
@@ -103,21 +105,20 @@ avatar stats path/to/UnityProject --json</code></div>
       <tr><td>Contacts</td><td>2</td><td>4</td><td>8</td><td>16</td></tr>
       <tr><td>Particle Systems</td><td>0</td><td>0</td><td>0</td><td>2</td></tr>
       <tr><td>Total Particles</td><td>0</td><td>0</td><td>0</td><td>200</td></tr>
-      <tr><td>Mesh Particle Polygons &dagger;</td><td>0</td><td>0</td><td>2,000</td><td>20,000</td></tr>
+      <tr><td>Mesh Particle Polygons</td><td>0</td><td>0</td><td>0</td><td>400</td></tr>
       <tr><td>Particle Trails</td><td>0</td><td>0</td><td>0</td><td>1</td></tr>
       <tr><td>Particle Collision</td><td>0</td><td>0</td><td>0</td><td>1</td></tr>
       <tr><td>Constraints</td><td>30</td><td>60</td><td>120</td><td>150</td></tr>
       <tr><td>Constraint Depth</td><td>5</td><td>15</td><td>35</td><td>50</td></tr>
       <tr><td>Trail Renderers</td><td>0</td><td>0</td><td>0</td><td>1</td></tr>
       <tr><td>Line Renderers</td><td>0</td><td>0</td><td>0</td><td>1</td></tr>
+      <tr><td>Raycasts</td><td>1</td><td>2</td><td>4</td><td>8</td></tr>
       <tr><td>Animators</td><td>1</td><td>1</td><td>1</td><td>2</td></tr>
     </tbody>
   </table></div>
   <p>
     Lights, Audio Sources, Cloths, and the physics colliders/rigidbodies are <strong>not ranked on
-    Android</strong> (those components are stripped on mobile). &dagger; The Mesh Particle Polygons bounds are
-    the repo's own triangle-style ramp &mdash; VRChat folds mesh-particle polygons into its particle budget
-    rather than publishing a standalone table.
+    Android</strong> (those components are stripped on mobile).
   </p>
 </section>
 

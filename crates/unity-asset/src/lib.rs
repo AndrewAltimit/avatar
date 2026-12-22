@@ -17,7 +17,7 @@
 //!
 //! Reference: <https://docs.unity3d.com/Manual/class-AnimatorController.html>.
 
-use avatar_unity_yaml::{UnityFile, Yaml, field_bool, field_f64, field_i64, field_str};
+use avatar_unity_yaml::{UnityFile, Yaml, field_bool, field_f64, field_i64, field_text};
 use serde::Serialize;
 
 // Unity class ids that appear in a `.controller` file.
@@ -29,7 +29,7 @@ const ANIMATOR_STATE_MACHINE: u32 = 1107;
 const BLEND_TREE: u32 = 206;
 // The `.anim` document class.
 const ANIMATION_CLIP: u32 = 74;
-// The class a humanoid muscle curve binds to (`Animator`).
+// The class humanoid muscle curves *and* animated animator parameters bind to (`Animator`).
 const ANIMATOR_COMPONENT: i64 = 95;
 
 // `m_BlendType` values on a BlendTree.
@@ -183,7 +183,7 @@ impl AnimatorController {
             .map(|v| {
                 v.iter()
                     .map(|p| AnimatorParameter {
-                        name: field_str(p, "m_Name").unwrap_or_default().to_string(),
+                        name: field_text(p, "m_Name").unwrap_or_default(),
                         raw_type: field_i64(p, "m_Type").unwrap_or(-1),
                     })
                     .collect()
@@ -219,7 +219,7 @@ impl AnimatorController {
                     let wd = field_bool(&doc.body, "m_WriteDefaultValues").unwrap_or(true);
                     write_defaults.push(wd);
                     states.push(StateInfo {
-                        name: doc.name().map(str::to_string),
+                        name: doc.name_text(),
                         write_defaults: wd,
                         motion: MotionRef::parse(&doc.body["m_Motion"]),
                     });
@@ -230,7 +230,7 @@ impl AnimatorController {
         }
 
         Some(AnimatorController {
-            name: controller.name().map(str::to_string),
+            name: controller.name_text(),
             parameters,
             conditions,
             blend_trees,
@@ -253,9 +253,7 @@ fn collect_conditions(body: &Yaml, out: &mut Vec<AnimatorCondition>) {
         return;
     };
     for c in list {
-        let parameter = field_str(c, "m_ConditionEvent")
-            .unwrap_or_default()
-            .to_string();
+        let parameter = field_text(c, "m_ConditionEvent").unwrap_or_default();
         if parameter.is_empty() {
             continue;
         }
@@ -273,20 +271,15 @@ fn parse_blend_tree(body: &Yaml) -> BlendTreeInfo {
         .as_vec()
         .map(|v| {
             v.iter()
-                .filter_map(|c| field_str(c, "m_DirectBlendParameter"))
+                .filter_map(|c| field_text(c, "m_DirectBlendParameter"))
                 .filter(|s| !s.is_empty())
-                .map(str::to_string)
                 .collect()
         })
         .unwrap_or_default();
     BlendTreeInfo {
         blend_type: field_i64(body, "m_BlendType").unwrap_or(0),
-        blend_parameter: field_str(body, "m_BlendParameter")
-            .unwrap_or_default()
-            .to_string(),
-        blend_parameter_y: field_str(body, "m_BlendParameterY")
-            .unwrap_or_default()
-            .to_string(),
+        blend_parameter: field_text(body, "m_BlendParameter").unwrap_or_default(),
+        blend_parameter_y: field_text(body, "m_BlendParameterY").unwrap_or_default(),
         direct_parameters,
     }
 }
@@ -322,10 +315,95 @@ impl FloatCurveBinding {
         self.keys.last().map(|&(_, v)| v)
     }
 
-    /// True if this is a humanoid muscle / root-motion curve (bound to the `Animator`, class 95).
+    /// True if this is a humanoid muscle / root-motion / IK-goal curve. Those bind to the
+    /// `Animator` (class 95) — but so do curves that drive an animator *parameter* (the "animated
+    /// animator parameter" technique), so the attribute name has to tell them apart.
     pub fn is_muscle(&self) -> bool {
-        self.class_id == ANIMATOR_COMPONENT
+        self.class_id == ANIMATOR_COMPONENT && is_muscle_attribute(&self.attribute)
     }
+}
+
+/// Muscles without a left/right side (Unity's `HumanTrait.MuscleName`).
+const CENTER_MUSCLES: &[&str] = &[
+    "Spine Front-Back",
+    "Spine Left-Right",
+    "Spine Twist Left-Right",
+    "Chest Front-Back",
+    "Chest Left-Right",
+    "Chest Twist Left-Right",
+    "UpperChest Front-Back",
+    "UpperChest Left-Right",
+    "UpperChest Twist Left-Right",
+    "Neck Nod Down-Up",
+    "Neck Tilt Left-Right",
+    "Neck Turn Left-Right",
+    "Head Nod Down-Up",
+    "Head Tilt Left-Right",
+    "Head Turn Left-Right",
+    "Jaw Close",
+    "Jaw Left-Right",
+];
+/// Muscles that exist once per side, as `Left …` / `Right …`.
+const SIDED_MUSCLES: &[&str] = &[
+    "Eye Down-Up",
+    "Eye In-Out",
+    "Upper Leg Front-Back",
+    "Upper Leg In-Out",
+    "Upper Leg Twist In-Out",
+    "Lower Leg Stretch",
+    "Lower Leg Twist In-Out",
+    "Foot Up-Down",
+    "Foot Twist In-Out",
+    "Toes Up-Down",
+    "Shoulder Down-Up",
+    "Shoulder Front-Back",
+    "Arm Down-Up",
+    "Arm Front-Back",
+    "Arm Twist In-Out",
+    "Forearm Stretch",
+    "Forearm Twist In-Out",
+    "Hand Down-Up",
+    "Hand In-Out",
+];
+const FINGERS: &[&str] = &["Thumb", "Index", "Middle", "Ring", "Little"];
+const FINGER_MUSCLES: &[&str] = &["1 Stretched", "Spread", "2 Stretched", "3 Stretched"];
+
+/// Whether an `Animator`-bound curve attribute is one Unity itself defines for humanoid motion.
+fn is_muscle_attribute(attribute: &str) -> bool {
+    if CENTER_MUSCLES.contains(&attribute) {
+        return true;
+    }
+    // Vector channels: root motion and IK goals (`RootT.x`, `LeftFootQ.w`), translation DoF
+    // (`ChestTDOF.y`).
+    if let Some((target, axis)) = attribute.rsplit_once('.')
+        && matches!(axis, "x" | "y" | "z" | "w")
+        && (target.ends_with("TDOF")
+            || target.strip_suffix(['T', 'Q']).is_some_and(|t| {
+                matches!(
+                    t,
+                    "Root" | "Motion" | "LeftFoot" | "RightFoot" | "LeftHand" | "RightHand"
+                )
+            }))
+    {
+        return true;
+    }
+    let Some(rest) = ["Left", "Right"]
+        .iter()
+        .find_map(|side| attribute.strip_prefix(side))
+    else {
+        return false;
+    };
+    if let Some(muscle) = rest.strip_prefix(' ')
+        && SIDED_MUSCLES.contains(&muscle)
+    {
+        return true;
+    }
+    // Fingers: `LeftHand.Index.1 Stretched` in clips, `Left Index 1 Stretched` in HumanTrait.
+    let finger = rest
+        .strip_prefix("Hand.")
+        .and_then(|r| r.split_once('.'))
+        .or_else(|| rest.strip_prefix(' ')?.split_once(' '));
+    finger.is_some_and(|(f, m)| FINGERS.contains(&f) && FINGER_MUSCLES.contains(&m))
 }
 
 /// An AnimationClip (`.anim`, class 74) parsed down to its curve bindings — what the clip
@@ -358,8 +436,8 @@ impl AnimationClip {
             .map(|v| {
                 v.iter()
                     .map(|c| FloatCurveBinding {
-                        path: field_str(c, "path").unwrap_or_default().to_string(),
-                        attribute: field_str(c, "attribute").unwrap_or_default().to_string(),
+                        path: field_text(c, "path").unwrap_or_default(),
+                        attribute: field_text(c, "attribute").unwrap_or_default(),
                         class_id: field_i64(c, "classID").unwrap_or(0),
                         keys: c["curve"]["m_Curve"]
                             .as_vec()
@@ -386,7 +464,7 @@ impl AnimationClip {
             + count("m_ScaleCurves");
 
         Some(AnimationClip {
-            name: doc.name().map(str::to_string),
+            name: doc.name_text(),
             float_curves,
             transform_curves,
             pptr_curves: count("m_PPtrCurves"),
@@ -403,7 +481,7 @@ impl AnimationClip {
         self.transform_curves > 0
     }
 
-    /// True if the clip drives humanoid muscle / Animator curves (class-95 float bindings).
+    /// True if the clip drives humanoid muscles, root motion, or IK goals.
     pub fn animates_muscles(&self) -> bool {
         self.float_curves.iter().any(FloatCurveBinding::is_muscle)
     }
@@ -543,6 +621,71 @@ AnimationClip:
         assert!(clip.animates_transforms());
         assert!(clip.animates_muscles());
         assert!(!clip.is_empty());
+    }
+
+    #[test]
+    fn animated_animator_parameters_are_not_muscles() {
+        let muscle = |attribute: &str, class_id| {
+            FloatCurveBinding {
+                path: String::new(),
+                attribute: attribute.into(),
+                class_id,
+                keys: Vec::new(),
+            }
+            .is_muscle()
+        };
+        for a in [
+            "RootT.x",
+            "RootQ.w",
+            "MotionT.z",
+            "LeftFootQ.y",
+            "RightHandT.x",
+            "ChestTDOF.x",
+            "Spine Front-Back",
+            "Left Eye In-Out",
+            "Right Forearm Stretch",
+            "LeftHand.Index.1 Stretched",
+            "RightHand.Thumb.Spread",
+            "Left Little 3 Stretched",
+        ] {
+            assert!(muscle(a, 95), "{a}");
+            assert!(!muscle(a, 137), "{a} on another class");
+        }
+        for a in [
+            "SmoothedJaw",
+            "Left Ear",
+            "LeftHand",
+            "OSCm/Local/x",
+            "Pos.x",
+            "1",
+            "",
+        ] {
+            assert!(!muscle(a, 95), "{a}");
+        }
+    }
+
+    #[test]
+    fn numeric_parameter_names_stay_distinct() {
+        let yaml = "\
+--- !u!91 &1
+AnimatorController:
+  m_Name: 7
+  m_AnimatorParameters:
+  - m_Name: 1
+    m_Type: 4
+  - m_Name: 2
+    m_Type: 4
+--- !u!1101 &2
+AnimatorStateTransition:
+  m_Conditions:
+  - m_ConditionMode: 1
+    m_ConditionEvent: 1
+";
+        let file = UnityFile::parse(yaml).unwrap();
+        let c = AnimatorController::from_file(&file).unwrap();
+        assert_eq!(c.name.as_deref(), Some("7"));
+        assert_eq!(c.parameter_names().collect::<Vec<_>>(), ["1", "2"]);
+        assert_eq!(c.conditions[0].parameter, "1");
     }
 
     #[test]

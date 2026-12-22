@@ -56,9 +56,9 @@
     {
       "code": "VRC037",
       "file": "Assets/Avatar/Avatar.prefab",
-      "hint": "Make the expression parameter and the animator parameter the same type.",
-      "message": "Expression parameter 'Toggle1' (Bool) does not match the animator parameter of the same name (Int)",
-      "severity": "Warn"
+      "hint": "Supported, and sometimes deliberate (e.g. a Bool driving a blend tree as a Float). Match the types if you didn't intend it.",
+      "message": "Expression parameter 'Toggle1' is Bool but the animator parameter of the same name is Int; VRChat converts the value (false/true become 0/1)",
+      "severity": "Info"
     },
     {
       "code": "VRC040",

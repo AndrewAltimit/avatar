@@ -3,14 +3,19 @@
   "kind": "fbx",
   "not_evaluated": [
     "Texture Memory",
-    "PhysBone Components",
-    "PhysBone Colliders",
+    "Bounds Size",
+    "PhysBones",
     "Contacts",
     "Particle Systems",
+    "Trail/Line Renderers",
+    "Raycasts",
     "Lights",
     "Audio Sources",
+    "Cloths",
+    "Physics Colliders/Rigidbodies",
     "Constraints",
-    "Animators"
+    "Animators",
+    "Face Tracking"
   ],
   "pc_overall": "Excellent",
   "source": "humanoid_skeleton.fbx",

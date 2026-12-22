@@ -55,10 +55,25 @@ impl UnityDocument {
         self.body["m_Script"]["guid"].as_str()
     }
 
-    /// The `m_Name` of the object, if present.
+    /// The `m_Name` of the object, if present. `None` for a name YAML reads as a number or bool
+    /// (`m_Name: 1`); use [`Self::name_text`] when that matters.
     pub fn name(&self) -> Option<&str> {
         self.body["m_Name"].as_str()
     }
+
+    /// The `m_Name` of the object as text, whatever YAML type it resolved to.
+    pub fn name_text(&self) -> Option<String> {
+        field_text(&self.body, "m_Name")
+    }
+}
+
+/// A document [`UnityFile::parse_reporting`] had to skip because its body isn't valid YAML.
+#[derive(Debug, Clone)]
+pub struct ParseFailure {
+    pub class_id: u32,
+    pub file_id: i64,
+    /// Why, on one line.
+    pub error: String,
 }
 
 /// A parsed Unity YAML file.
@@ -109,14 +124,28 @@ impl UnityFile {
     /// Infallible by construction: the per-document parse error is simply dropped, so there is no
     /// panic path (the previous `.expect(...)` is gone).
     pub fn parse_lossy(text: &str) -> Self {
+        Self::parse_reporting(text).0
+    }
+
+    /// [`Self::parse_lossy`], also returning what was skipped and why.
+    pub fn parse_reporting(text: &str) -> (Self, Vec<ParseFailure>) {
         let mut documents = Vec::new();
+        let mut failures = Vec::new();
         for (header, body_text) in split_documents(text) {
-            // Lossy: an unparseable document yields `Err`, which we drop and continue.
-            if let Ok(Some(doc)) = parse_one(header, &body_text) {
-                documents.push(doc);
+            match parse_one(header, &body_text) {
+                Ok(Some(doc)) => documents.push(doc),
+                Ok(None) => {}
+                Err(e) => {
+                    let (class_id, file_id, _) = parse_header(header).unwrap_or_default();
+                    failures.push(ParseFailure {
+                        class_id,
+                        file_id,
+                        error: e.root_cause().to_string(),
+                    });
+                }
             }
         }
-        UnityFile { documents }
+        (UnityFile { documents }, failures)
     }
 
     /// Iterate documents that are MonoBehaviours.
@@ -170,6 +199,17 @@ fn parse_one(header: &str, body_text: &str) -> Result<Option<UnityDocument>> {
 
 /// Read the `guid` from a Unity `.meta` file's text, if present.
 pub fn meta_guid(meta_text: &str) -> Option<String> {
+    // Unity always writes `guid: <32 hex>` on its own line near the top. Taking it from there
+    // spares parsing import settings that can run to thousands of lines, for every asset.
+    let line = meta_text.lines().find_map(|l| l.strip_prefix("guid:"));
+    if let Some(guid) = line.map(str::trim)
+        && guid.len() == 32
+        && guid.bytes().all(|b| b.is_ascii_hexdigit())
+        // An all-digit guid is a number to YAML, here as in every reference to it.
+        && guid.bytes().any(|b| b.is_ascii_alphabetic())
+    {
+        return Some(guid.to_string());
+    }
     let docs = YamlLoader::load_from_str(meta_text).ok()?;
     docs.first()?["guid"].as_str().map(str::to_string)
 }
@@ -254,6 +294,22 @@ pub fn field_bool(node: &Yaml, key: &str) -> Option<bool> {
 /// Convenience: read a string field.
 pub fn field_str<'a>(node: &'a Yaml, key: &str) -> Option<&'a str> {
     node[key].as_str()
+}
+
+/// A scalar as text. Unity writes strings unquoted, so an object named `1` or `true` reaches us as
+/// a YAML number or bool. (An integer comes back in canonical form: `007` reads as `7`.)
+pub fn scalar_text(node: &Yaml) -> Option<String> {
+    match node {
+        Yaml::String(s) | Yaml::Real(s) => Some(s.clone()),
+        Yaml::Integer(i) => Some(i.to_string()),
+        Yaml::Boolean(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Convenience: [`scalar_text`] of a field — for names and other free text.
+pub fn field_text(node: &Yaml, key: &str) -> Option<String> {
+    scalar_text(&node[key])
 }
 
 /// Read the `guid` of a `{fileID, guid, type}` reference stored under `key` (a cross-asset
@@ -418,6 +474,18 @@ pub fn build_guid_index_in(
     .collect()
 }
 
+/// The guid index of a whole project, for resolving references: the assets in `assets` (the walk of
+/// `Assets/`) plus everything under `<root>/Packages/`, where VPM and embedded packages live.
+pub fn build_project_guid_index(
+    source: &dyn ProjectSource,
+    root: &Path,
+    assets: &[PathBuf],
+) -> HashMap<String, PathBuf> {
+    let mut index = build_guid_index_in(source, &source.walk(&root.join("Packages")));
+    index.extend(build_guid_index_in(source, assets));
+    index
+}
+
 /// A `path` rendered relative to `root` (falling back to the full path if it isn't under `root`),
 /// always with `/` separators — Unity's own asset-path form — so a report is identical on every OS.
 pub fn relative(root: &Path, path: &Path) -> String {
@@ -525,6 +593,35 @@ Transform:
         assert_eq!(field_str(&params[0], "name"), Some("VRCEmote"));
         assert_eq!(field_i64(&params[0], "valueType"), Some(0));
         assert_eq!(field_bool(&params[0], "networkSynced"), Some(true));
+    }
+
+    #[test]
+    fn parse_reporting_names_the_skipped_document() {
+        let (file, failures) = UnityFile::parse_reporting(WITH_BAD_DOC);
+        assert_eq!(file.documents.len(), 2);
+        assert_eq!(failures.len(), 1);
+        assert_eq!((failures[0].class_id, failures[0].file_id), (114, 200));
+        assert!(!failures[0].error.is_empty());
+    }
+
+    #[test]
+    fn numeric_and_boolean_names_read_as_text() {
+        let name = |v: &str| {
+            let text = format!("--- !u!1 &1\nGameObject:\n  m_Name: {v}\n");
+            UnityFile::parse(&text).unwrap().documents[0].name_text()
+        };
+        for v in ["1", "-2", "1.50", "true", "Hat"] {
+            assert_eq!(name(v).as_deref(), Some(v));
+        }
+        assert_eq!(name(""), None);
+    }
+
+    #[test]
+    fn meta_guid_falls_back_to_yaml() {
+        let guid = "0123456789abcdef0123456789abcdef";
+        let quoted = format!("fileFormatVersion: 2\nguid: '{guid}'\n");
+        assert_eq!(meta_guid(&quoted).as_deref(), Some(guid));
+        assert_eq!(meta_guid("fileFormatVersion: 2\n"), None);
     }
 
     #[test]
