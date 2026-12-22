@@ -119,7 +119,9 @@ avatar asset set Parameters.asset --path m_Name --value Hands --json
 ```
 
 `--value` is written exactly as typed, quoted only where YAML needs it — `On`, `007` and all-digit GUIDs
-are not reinterpreted. The one exception is `true`/`false` over a field that holds `0`/`1`, which is
+are not reinterpreted. A list, a nested
+block or an inline map is never overwritten by a scalar, nor a vector by a `--ref`. The one exception to
+"as typed" is `true`/`false` over a field that holds `0`/`1`, which is
 stored as Unity's `1`/`0`. Pass `--type int|float|bool|string` to choose the conversion yourself. A
 `guid` is always written as typed. Writes go through the shared `WriteGuard`: stdout by default,
 `-o <file>` to write (no clobber without `--force`; the file is replaced atomically), `--dry-run` to

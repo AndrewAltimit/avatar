@@ -1241,11 +1241,15 @@ async function boot() {
     results.replaceChildren();
   }
 
+  // Counts loads, so that one overtaken by a newer one stops before creating a second viewer.
+  let latest = 0;
   async function handle(bytes, name, size) {
+    const mine = ++latest;
     reset();
     status.textContent = `Analyzing ${name} (${fmtBytes(size)})…`;
     filebar.hidden = true;
     await new Promise(r => setTimeout(r, 0));  // let the status paint before the synchronous wasm call
+    if (mine !== latest) return;
     let report;
     try {
       report = JSON.parse(wasm.analyze_fbx(bytes, name));
@@ -1280,6 +1284,7 @@ async function boot() {
     if (ctx.sceneView && ctx.manifest) {
       viewerEl.hidden = false;
       await viewerPromise;
+      if (mine !== latest) return;  // the newer load has already freed this one's scene
       if (viewerModule && typeof viewerModule.createViewer === 'function') {
         try {
           ctx.viewer = viewerModule.createViewer(viewerEl, {
@@ -1302,7 +1307,11 @@ async function boot() {
     if (!ctx.viewer) ctx.morphs?.setState('unavailable');
   }
 
-  const handleFile = async file => handle(new Uint8Array(await file.arrayBuffer()), file.name, file.size);
+  const handleFile = async file => {
+    const mine = ++latest;
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    if (mine === latest) await handle(bytes, file.name, file.size);
+  };
 
   // The texture tab's badge + the status line reflect what the viewer resolved.
   function texCounts() {

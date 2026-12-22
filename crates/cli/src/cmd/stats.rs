@@ -47,7 +47,8 @@ pub fn stats(args: &StatsArgs) -> Result<()> {
     let mut out = String::new();
     if reports.is_empty() {
         out.push_str(
-            "No avatars found (no VRC Avatar Descriptor in any prefab/scene under Assets/).",
+            "No avatars found (no VRC Avatar Descriptor in any prefab/scene under Assets/). Files saved in \
+             Unity's binary format can't be read; `avatar lint` lists them.",
         );
     }
     for (i, report) in reports.iter().enumerate() {

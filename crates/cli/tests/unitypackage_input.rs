@@ -65,7 +65,26 @@ fn package_reports_match_the_project() {
     let on_disk = json("lint", &project);
     let packed = json("lint", &package);
     assert_eq!(packed["descriptors"], on_disk["descriptors"]);
-    assert_eq!(packed["diagnostics"], on_disk["diagnostics"]);
+    // The same findings, except that an asset missing from the project is only a note here: the
+    // package may count on another one being installed.
+    let on_disk = on_disk["diagnostics"].as_array().unwrap();
+    let packed = packed["diagnostics"].as_array().unwrap();
+    assert_eq!(packed.len(), on_disk.len());
+    let mut absent = 0;
+    for (packed, on_disk) in packed.iter().zip(on_disk) {
+        if on_disk["message"]
+            .as_str()
+            .unwrap()
+            .contains("missing from the project")
+        {
+            assert_eq!(packed["code"], on_disk["code"]);
+            assert_eq!(packed["severity"], "Info");
+            absent += 1;
+        } else {
+            assert_eq!(packed, on_disk);
+        }
+    }
+    assert!(absent > 0);
     assert_eq!(json("describe", &package)["target"], "project");
 
     std::fs::remove_file(package).unwrap();

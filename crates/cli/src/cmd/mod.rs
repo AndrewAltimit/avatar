@@ -72,8 +72,9 @@ pub(crate) fn write_out_guarded(
 }
 
 /// [`write_out_guarded`] for a set of files that belong together: the policy is checked for all of
-/// them before any is written, and each is replaced atomically, so a failure cannot leave a file
-/// half-written or (short of the final renames failing) an incomplete set.
+/// them before any is written, each is replaced atomically, and if one cannot be replaced (say, another
+/// program holds it open) the ones before it are put back. A failure never leaves half a set, which
+/// would make commands like `anim-gen puppet` refuse a second attempt.
 pub(crate) fn write_files_guarded(files: &[(&Path, &str)], guard: WriteGuard) -> Result<bool> {
     if guard.dry_run {
         for (path, text) in files {
@@ -109,12 +110,44 @@ pub(crate) fn write_files_guarded(files: &[(&Path, &str)], guard: WriteGuard) ->
                 .with_context(|| format!("writing {}", path.display()))
         })
         .collect::<Result<Vec<_>>>()?;
-    for (staged, (path, text)) in staged.into_iter().zip(files) {
-        match staged {
-            Some(staged) => staged.commit(),
+    // What to put back: `None` for a file that did not exist.
+    let originals = files
+        .iter()
+        .zip(&staged)
+        .map(|((path, _), staged)| match staged {
+            Some(staged) if staged.target.exists() => std::fs::read(&staged.target)
+                .map(Some)
+                .with_context(|| format!("reading {}", path.display())),
+            _ => Ok(None),
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for (i, (new, (path, text))) in staged.iter().zip(files).enumerate() {
+        let written = match new {
+            Some(new) => new.commit(),
             None => std::fs::write(path, text),
+        };
+        let Err(e) = written else { continue };
+        let mut not_restored = Vec::new();
+        for (staged, original) in staged.iter().zip(&originals).take(i).rev() {
+            let Some(StagedWrite { target, .. }) = staged else {
+                continue;
+            };
+            let restored = match original {
+                Some(bytes) => std::fs::write(target, bytes),
+                None => std::fs::remove_file(target),
+            };
+            if restored.is_err() {
+                not_restored.push(target.display().to_string());
+            }
         }
-        .with_context(|| format!("writing {}", path.display()))?;
+        let outcome = if not_restored.is_empty() {
+            "no file was changed".to_string()
+        } else {
+            format!("already changed: {}", not_restored.join(", "))
+        };
+        return Err(e).with_context(|| format!("writing {} ({outcome})", path.display()));
+    }
+    for (path, _) in files {
         eprintln!("wrote {}", path.display());
     }
     Ok(true)
@@ -172,15 +205,35 @@ impl StagedWrite {
         Ok(staged)
     }
 
-    fn commit(self) -> std::io::Result<()> {
-        // On success `drop` finds nothing left to delete.
-        std::fs::rename(&self.temp, &self.target)
+    fn commit(&self) -> std::io::Result<()> {
+        // Windows refuses while another program has the target open. Virus scanners and indexers let
+        // go within moments, so try a few times.
+        let mut tries = if cfg!(windows) { 5 } else { 0 };
+        loop {
+            match std::fs::rename(&self.temp, &self.target) {
+                Err(e) if tries > 0 && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    tries -= 1;
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                // On success `drop` finds nothing left to delete.
+                result => return result,
+            }
+        }
     }
 }
 
 impl Drop for StagedWrite {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.temp);
+    }
+}
+
+/// Parse a number for an asset. Rust also accepts `nan` and `inf`, which Unity cannot load.
+pub(crate) fn finite<T: std::str::FromStr + Into<f64> + Copy>(s: &str) -> Result<T, String> {
+    match s.trim().parse::<T>() {
+        Ok(v) if v.into().is_finite() => Ok(v),
+        Ok(_) => Err(format!("'{s}' is not a finite number")),
+        Err(_) => Err(format!("'{s}' is not a number")),
     }
 }
 
@@ -274,6 +327,29 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(&link).unwrap(), "old");
         assert_eq!(dir.entries(), ["a.asset", "link"], "no temp file left");
+    }
+
+    /// Another program may hold a file open in a way that allows writing but not replacing it.
+    #[cfg(windows)]
+    #[test]
+    fn a_set_that_cannot_be_completed_is_put_back() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = TempDir::new();
+        let [a, c] = ["a.asset", "c.asset"].map(|n| PathBuf::from(dir.file(n, "old")));
+        let new = dir.path().join("b.asset");
+        let set = [(&*a, "new"), (&*new, "new"), (&*c, "new")];
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(&c)
+            .unwrap();
+        let error = write_files_guarded(&set, FORCE).unwrap_err();
+        assert!(format!("{error:#}").contains("no file was changed"));
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "old");
+        assert_eq!(dir.entries(), ["a.asset", "c.asset"]);
+        drop(held);
+        assert!(write_files_guarded(&set, FORCE).unwrap());
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "new");
     }
 
     #[test]

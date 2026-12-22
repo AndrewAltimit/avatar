@@ -467,6 +467,9 @@ impl EditableUnityFile {
                  a subfield key (e.g. '.../guid')"
             );
         }
+        if current.starts_with('[') {
+            bail!("path resolves to a list ([...]), not a scalar");
+        }
         if current.is_empty() && self.nested_block(&lines, vr.start).is_some() {
             bail!("path resolves to a nested block, not a scalar; extend the path to one value");
         }
@@ -498,10 +501,16 @@ impl EditableUnityFile {
         let body = self.doc_body(doc)?;
         let lines = self.body_lines(&body);
         let vr = self.resolve_path(&lines, path)?;
-        if !self.text[vr.clone()].starts_with('{') {
+        if !is_reference(&self.text[vr.clone()]) {
             bail!(
-                "target at path is not an inline reference ({{...}}); use set_scalar for scalars"
+                "target at path is not an inline reference ({{fileID: ...}}); use set_scalar for \
+                 scalars"
             );
+        }
+        if let Some(g) = guid
+            && !(g.len() == 32 && g.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            bail!("'{g}' is not a Unity GUID (32 hexadecimal digits)");
         }
         let rendered = match guid {
             Some(g) => format!("{{fileID: {file_id}, guid: {g}, type: {asset_type}}}"),
@@ -554,7 +563,7 @@ impl EditableUnityFile {
                 }
                 ValueKind::Scalar
             }
-            Some(b'{') if raw[1..].trim_start().starts_with("fileID:") => ValueKind::Reference,
+            Some(b'{') if is_reference(raw) => ValueKind::Reference,
             Some(b'{') => ValueKind::Mapping,
             Some(b'[') => ValueKind::Sequence,
             Some(_) => ValueKind::Scalar,
@@ -1094,6 +1103,11 @@ impl EditableUnityFile {
                 return Ok(vr);
             }
             return self.resolve_flow(vr, rest);
+        }
+
+        // A list whose elements are lists (`- - a`): the inline text is only its first element.
+        if inline == "-" || inline.starts_with("- ") {
+            bail!("sequence element is itself a list, which cannot be addressed by a path");
         }
 
         if rest.is_empty() {
@@ -1667,6 +1681,12 @@ AnimatorStateMachine:
     }
 }
 
+/// Whether a flow map is an object reference (`{fileID: …}`) rather than, say, a vector.
+fn is_reference(flow: &str) -> bool {
+    flow.strip_prefix('{')
+        .is_some_and(|inner| inner.trim_start().starts_with("fileID:"))
+}
+
 #[cfg(test)]
 mod regression_tests {
     use super::*;
@@ -1694,6 +1714,34 @@ MonoBehaviour:
 
     fn file() -> EditableUnityFile {
         EditableUnityFile::parse(DOC).unwrap()
+    }
+
+    #[test]
+    fn an_edit_never_replaces_a_value_of_another_kind() {
+        let text = DOC.replace(
+            "  m_Last: 1\n",
+            "  m_Vector: {x: 0, y: 1}\n  m_Nested:\n  - - a\n    - b\n  m_Last: 1\n",
+        );
+        let mut f = EditableUnityFile::parse(&text).unwrap();
+        assert!(
+            f.set_scalar(0, &parse_path("m_List"), Scalar::Bool(true))
+                .is_err()
+        );
+        assert!(
+            f.set_scalar(0, &parse_path("m_Nested/0"), Scalar::Str("w"))
+                .is_err()
+        );
+        assert!(
+            f.set_reference(0, &parse_path("m_Vector"), 5, None, 2)
+                .is_err()
+        );
+        let injected = f.set_reference(0, &parse_path("m_Script"), 5, Some("xyz, a: b"), 2);
+        assert!(injected.is_err());
+        assert_eq!(f.text(), text);
+        assert_eq!(
+            f.get(0, &parse_path("m_Nested/0")).unwrap().raw.trim(),
+            "- - a\n    - b"
+        );
     }
 
     fn reparsed(f: &EditableUnityFile) -> crate::UnityDocument {

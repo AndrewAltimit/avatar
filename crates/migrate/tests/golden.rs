@@ -373,3 +373,14 @@ fn golden_physbone_list_split_set_stretch() {
 
     let _ = fs::remove_dir_all(&out);
 }
+
+#[test]
+fn a_name_that_is_not_a_file_name_is_refused_before_writing() {
+    let base = std::env::temp_dir().join(format!("avatar-migrate-name-{}", std::process::id()));
+    for name in ["../../esc", "Hat: red", ""] {
+        let mut opts = options(&base.join("out"));
+        opts.avatar_name = name.into();
+        assert!(avatar_migrate::migrate(&opts).is_err(), "{name:?}");
+    }
+    assert!(!base.exists());
+}

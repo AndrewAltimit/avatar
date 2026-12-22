@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use avatar_anim_gen::{
     AnimationClip, BlendTree, Emitter, ExpressionParamSpec, ExpressionParams, ExpressionsMenu,
     FloatCurve, IdGen, Keyframe, MenuControlSpec, ObjectRef, fx_blend_tree,
@@ -11,7 +11,7 @@ use avatar_anim_gen::{
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::cmd::{WriteGuard, write_files_guarded, write_out_guarded};
+use crate::cmd::{WriteGuard, finite, write_files_guarded, write_out_guarded};
 
 /// Controls VRChat allows on one expressions menu page.
 const MAX_MENU_CONTROLS: usize = 8;
@@ -63,16 +63,16 @@ pub struct PuppetArgs {
     #[arg(long = "clip", value_name = "GUID@THRESHOLD")]
     clips: Vec<String>,
     /// The layer engages when the parameter rises above this…
-    #[arg(long, default_value_t = 0.01)]
+    #[arg(long, default_value_t = 0.01, value_parser = finite::<f32>)]
     on: f32,
     /// …and disengages below this (the gap is hysteresis).
-    #[arg(long, default_value_t = 0.005)]
+    #[arg(long, default_value_t = 0.005, value_parser = finite::<f32>)]
     off: f32,
     /// Don't persist the parameter's value across worlds/restarts.
     #[arg(long)]
     unsaved: bool,
     /// Default parameter value.
-    #[arg(long, default_value_t = 0.0)]
+    #[arg(long, default_value_t = 0.0, value_parser = finite::<f32>)]
     default_value: f32,
     /// Emit a machine-readable JSON report.
     #[arg(long)]
@@ -598,8 +598,8 @@ pub(crate) fn parse_param_spec(spec: &str) -> Result<ExpressionParamSpec> {
             "local" => p = p.synced(false),
             "synced" => p = p.synced(true),
             num => {
-                let v: f32 = num.parse().with_context(|| {
-                    format!("param '{spec}': '{tok}' is neither a default value nor a flag")
+                let v: f32 = finite(num).map_err(|_| {
+                    anyhow!("param '{spec}': '{tok}' is neither a default value nor a flag")
                 })?;
                 p = p.default_value(v);
             }
@@ -618,10 +618,7 @@ pub(crate) fn parse_control_spec(spec: &str, kind: &str) -> Result<(String, Stri
         bail!("{}", fail());
     }
     let value = match parts.next() {
-        Some(v) => Some(
-            v.parse::<f32>()
-                .with_context(|| format!("{kind} '{spec}': value '{v}' is not a number"))?,
-        ),
+        Some(v) => Some(finite::<f32>(v).map_err(|e| anyhow!("{kind} '{spec}': value {e}"))?),
         None => None,
     };
     Ok((label.to_string(), param.to_string(), value))
@@ -811,9 +808,7 @@ pub(crate) fn parse_clip_spec(spec: &str) -> Result<(String, f32)> {
     let (guid, thr) = spec
         .rsplit_once('@')
         .with_context(|| format!("clip '{spec}' must be GUID@THRESHOLD, e.g. 1a2b...@0.0"))?;
-    let threshold: f32 = thr
-        .parse()
-        .with_context(|| format!("threshold '{thr}' in clip '{spec}' is not a number"))?;
+    let threshold: f32 = finite(thr).map_err(|e| anyhow!("threshold {e} in clip '{spec}'"))?;
     if guid.is_empty() {
         bail!("clip '{spec}' has an empty guid");
     }
@@ -829,15 +824,24 @@ pub(crate) fn parse_blendshape_spec(spec: &str) -> Result<(String, String, f32)>
     if path.is_empty() || shape.is_empty() {
         bail!("{}", fail());
     }
-    let value: f32 = value_str
-        .parse()
-        .with_context(|| format!("value '{value_str}' in blendshape '{spec}' is not a number"))?;
+    let value: f32 = finite(value_str).map_err(|e| anyhow!("value {e} in blendshape '{spec}'"))?;
     Ok((path.to_string(), shape.to_string(), value))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_unity_cannot_load_are_refused() {
+        for bad in ["nan", "inf", "1e39"] {
+            assert!(parse_param_spec(&format!("X:float:{bad}")).is_err());
+            assert!(parse_control_spec(&format!("Hat:Hat:{bad}"), "toggle").is_err());
+            assert!(parse_clip_spec(&format!("abc@{bad}")).is_err());
+            assert!(parse_blendshape_spec(&format!("Body:Smile:{bad}")).is_err());
+        }
+        assert_eq!(parse_clip_spec("abc@0.5").unwrap().1, 0.5);
+    }
     use crate::Command;
     use crate::cmd::testutil::{TempDir, parse};
     use avatar_unity_yaml::UnityFile;

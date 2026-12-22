@@ -428,26 +428,39 @@ fn md4(data: &[u8]) -> [u8; 16] {
 /// if `root` is unreadable.
 pub fn walk_assets(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    walk_into(root, &mut out);
+    walk_into(root, &mut Vec::new(), &mut out);
     out.sort_unstable();
     out
 }
 
-fn walk_into(dir: &Path, out: &mut Vec<PathBuf>) {
+/// `followed` holds the targets of the links being walked through, so that links leading back to a
+/// directory already on the way here are not followed around in circles.
+fn walk_into(dir: &Path, followed: &mut Vec<PathBuf>, out: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        // The directory listing already carries the type; only a symlink needs a stat to follow it.
-        let is_dir = match entry.file_type() {
-            Ok(t) if !t.is_symlink() => t.is_dir(),
-            _ => path.is_dir(),
-        };
-        if is_dir {
-            walk_into(&path, out);
-        } else {
-            out.push(path);
+        // The directory listing already carries the type; only a link needs a stat to follow it.
+        match entry.file_type() {
+            Ok(t) if !t.is_symlink() => {
+                if t.is_dir() {
+                    walk_into(&path, followed, out);
+                } else {
+                    out.push(path);
+                }
+            }
+            _ if path.is_dir() => {
+                let (Ok(here), Ok(target)) = (dir.canonicalize(), path.canonicalize()) else {
+                    continue;
+                };
+                if !here.starts_with(&target) && !followed.iter().any(|f| f.starts_with(&target)) {
+                    followed.push(target);
+                    walk_into(&path, followed, out);
+                    followed.pop();
+                }
+            }
+            _ => out.push(path),
         }
     }
 }
@@ -617,6 +630,41 @@ Transform:
             assert_eq!(name(v).as_deref(), Some(v));
         }
         assert_eq!(name(""), None);
+    }
+
+    /// Junctions on Windows (no privilege needed), symlinks elsewhere.
+    #[test]
+    fn links_leading_back_up_are_not_followed_in_circles() {
+        let root = std::env::temp_dir().join(format!("avatar-walk-{}", std::process::id()));
+        for (dir, link, target) in [
+            ("a", "up", ""),
+            ("a", "up2", ""),
+            ("a", "b", "b"),
+            ("b", "a", "a"),
+        ] {
+            let (dir, target) = (root.join(dir), root.join(target));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::create_dir_all(&target).unwrap();
+            std::fs::write(dir.join("f.txt"), "").unwrap();
+            let link = dir.join(link);
+            #[cfg(windows)]
+            let made = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .args([&link, &target])
+                .output()
+                .unwrap()
+                .status
+                .success();
+            #[cfg(not(windows))]
+            let made = std::os::unix::fs::symlink(&target, &link).is_ok();
+            assert!(made);
+        }
+        let found = walk_assets(&root);
+        // Removes the links, not what they lead to.
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(found.contains(&root.join("a").join("f.txt")));
+        assert!(found.contains(&root.join("a").join("b").join("f.txt")));
+        assert!(found.len() < 10, "{found:?}");
     }
 
     #[test]

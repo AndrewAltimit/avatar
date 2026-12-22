@@ -19,7 +19,7 @@ use avatar_migrate::sdk3::{Curve, LimitType};
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::cmd::{WriteGuard, write_out_guarded};
+use crate::cmd::{WriteGuard, finite, write_out_guarded};
 
 #[derive(Subcommand, Debug)]
 pub enum PhysBoneCommand {
@@ -53,34 +53,34 @@ pub struct ListArgs {
 #[derive(Args, Debug, Clone, Default)]
 pub struct TuningArgs {
     /// Pull: how strongly bones return to rest (0..1).
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     pull: Option<f64>,
     /// Pull curve along the chain, e.g. `0:0.6,1:1` (more return at the tips).
     #[arg(long, value_name = "T:V,…")]
     pull_curve: Option<String>,
     /// Spring: bounciness / how much bones overshoot (0..1; lower = more damped).
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     spring: Option<f64>,
     /// Spring curve along the chain, e.g. `0:1,1:0.5` (calmer tips).
     #[arg(long, value_name = "T:V,…")]
     spring_curve: Option<String>,
     /// Stiffness: resistance to bending away from the parent's direction (0..1).
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     stiffness: Option<f64>,
     /// Stiffness curve along the chain.
     #[arg(long, value_name = "T:V,…")]
     stiffness_curve: Option<String>,
     /// Gravity: constant downward pull (0..1); adds "weight".
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     gravity: Option<f64>,
     /// Gravity curve along the chain.
     #[arg(long, value_name = "T:V,…")]
     gravity_curve: Option<String>,
     /// Gravity falloff: how much gravity is cancelled at rest (0 = full gravity always).
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     gravity_falloff: Option<f64>,
     /// Immobile: how much avatar motion is ignored (0..1); `--immobile-type` picks which motion.
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     immobile: Option<f64>,
     /// Immobile curve along the chain.
     #[arg(long, value_name = "T:V,…")]
@@ -89,7 +89,7 @@ pub struct TuningArgs {
     #[arg(long, value_enum)]
     immobile_type: Option<ImmobileType>,
     /// Collision radius (metres, in the root's scale).
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     radius: Option<f64>,
     /// Radius curve along the chain.
     #[arg(long, value_name = "T:V,…")]
@@ -98,13 +98,13 @@ pub struct TuningArgs {
     #[arg(long, value_enum)]
     limit_type: Option<LimitKind>,
     /// Max angle X (degrees) for angle/hinge/polar limits.
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     max_angle: Option<f64>,
     /// Max-angle curve along the chain.
     #[arg(long, value_name = "T:V,…")]
     max_angle_curve: Option<String>,
     /// Max angle Z (degrees) for polar limits.
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     max_angle_z: Option<f64>,
     /// Integration type: `simplified` or `advanced`.
     #[arg(long, value_enum)]
@@ -125,10 +125,10 @@ pub struct TuningArgs {
     #[arg(long, value_name = "0|1")]
     allow_posing: Option<u8>,
     /// Max stretch (0 = none).
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     max_stretch: Option<f64>,
     /// Max squish (0 = none).
-    #[arg(long, value_parser = finite)]
+    #[arg(long, value_parser = finite::<f64>)]
     max_squish: Option<f64>,
     /// Is Animated (`0`/`1`): let animations move the bones.
     #[arg(long, value_name = "0|1")]
@@ -160,15 +160,6 @@ pub enum MultiChild {
     Ignore,
     First,
     Average,
-}
-
-/// clap parser for every number here: `f64` parsing accepts `nan`/`inf`, which Unity cannot load.
-fn finite(s: &str) -> Result<f64, String> {
-    match s.trim().parse::<f64>() {
-        Ok(v) if v.is_finite() => Ok(v),
-        Ok(_) => Err("not a finite number".to_string()),
-        Err(e) => Err(e.to_string()),
-    }
 }
 
 impl TuningArgs {
@@ -304,12 +295,12 @@ pub struct StretchArgs {
     /// The PhysBone whose chains to lengthen (root name/path, GameObject, or `&fileID`).
     target: String,
     /// Length multiplier for the bone offsets (1.5 = 50% longer). Chains with more bones grow more.
-    #[arg(long, value_parser = finite, conflicts_with = "by", required_unless_present = "by")]
+    #[arg(long, value_parser = finite::<f64>, conflicts_with = "by", required_unless_present = "by")]
     factor: Option<f64>,
     /// Add this length (metres, avatar space) to every chain instead — each chain gets its own
     /// factor, so chains of unequal bone count grow by the same amount and an even hem stays
     /// even. Negative shortens.
-    #[arg(long, value_parser = finite, required_unless_present = "factor", allow_hyphen_values = true)]
+    #[arg(long, value_parser = finite::<f64>, required_unless_present = "factor", allow_hyphen_values = true)]
     by: Option<f64>,
     /// Per-chain override `NAME=METERS` (NAME = any transform of that chain, e.g. its hinge
     /// `Skirt_0_1`): that chain gets this added length instead of `--by`. Repeatable. How you
@@ -332,10 +323,10 @@ pub struct FlareArgs {
     /// The PhysBone whose chains to re-angle (root name/path, GameObject, or `&fileID`).
     target: String,
     /// New angle from straight down, in degrees, for every chain (0 = hang vertically).
-    #[arg(long, value_parser = finite, conflicts_with = "scale", required_unless_present = "scale")]
+    #[arg(long, value_parser = finite::<f64>, conflicts_with = "scale", required_unless_present = "scale")]
     angle: Option<f64>,
     /// Multiply every chain's current angle from straight down (0.5 = half the flare).
-    #[arg(long, value_parser = finite, required_unless_present = "angle")]
+    #[arg(long, value_parser = finite::<f64>, required_unless_present = "angle")]
     scale: Option<f64>,
     /// Which transform of each chain to rotate: depth below the PhysBone root (1 = the root's
     /// children — a skirt's hinge ring; 0 = the root itself, for a component rooted on the chain's
@@ -353,10 +344,10 @@ pub struct NudgeArgs {
     /// The PhysBone whose chain hinges to move (root name/path, GameObject, or `&fileID`).
     target: String,
     /// Metres to move each hinge away from the root's vertical axis (negative = inward).
-    #[arg(long, value_parser = finite, default_value_t = 0.0, allow_hyphen_values = true)]
+    #[arg(long, value_parser = finite::<f64>, default_value_t = 0.0, allow_hyphen_values = true)]
     out: f64,
     /// Metres to move each hinge up (negative = down).
-    #[arg(long, value_parser = finite, default_value_t = 0.0, allow_hyphen_values = true)]
+    #[arg(long, value_parser = finite::<f64>, default_value_t = 0.0, allow_hyphen_values = true)]
     up: f64,
     /// Only chains containing this transform (name/path). Repeatable; default = every chain.
     #[arg(long = "chain", value_name = "NAME|PATH")]

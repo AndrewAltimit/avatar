@@ -51,7 +51,7 @@ pub struct OscSendArgs {
     name: String,
     /// Value: an integer (int), `true`/`false` (bool), or anything else parses as float.
     /// Override the auto-detected type with `--type`, e.g. `1 --type bool`.
-    #[arg(allow_negative_numbers = true)]
+    #[arg(allow_hyphen_values = true)]
     value: String,
     /// Force the OSC value type instead of auto-detecting from `value`.
     #[arg(long = "type", value_enum)]
@@ -72,7 +72,7 @@ pub struct OscInputArgs {
     /// Input name — a VRChat axis (e.g. `Vertical`) or button (e.g. `Jump`).
     name: String,
     /// Axis value (`-1..1`) or button state (`true`/`false`), matching the input's kind.
-    #[arg(allow_negative_numbers = true)]
+    #[arg(allow_hyphen_values = true)]
     value: String,
     #[command(flatten)]
     target: OscTarget,

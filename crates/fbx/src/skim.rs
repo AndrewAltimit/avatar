@@ -68,10 +68,14 @@ impl LoadAttribute for Skim {
     }
     fn load_seq_i64(
         self,
-        _: impl Iterator<Item = PullResult<i64>>,
+        iter: impl Iterator<Item = PullResult<i64>>,
         _: usize,
     ) -> PullResult<AttributeValue> {
-        Ok(AttributeValue::ArrI64(Vec::new()))
+        Ok(AttributeValue::ArrI64(if self.keep {
+            iter.collect::<PullResult<_>>()?
+        } else {
+            Vec::new()
+        }))
     }
     /// Float arrays leave their element count behind, as an `I64`: counting triangles needs to know
     /// how many positions there are, not what they are.
@@ -97,7 +101,7 @@ impl LoadAttribute for Skim {
     }
 }
 
-/// The node tree with array and blob payloads left out, except `i32` arrays of nodes in `keep`.
+/// The node tree with array and blob payloads left out, except integer arrays of nodes in `keep`.
 fn skim_tree<R: Read + Seek>(reader: R, src: &str, keep: &[&str]) -> Result<(FbxVersion, Tree)> {
     let parsing = || format!("parsing FBX {src}");
     let AnyParser::V7400(mut parser) =

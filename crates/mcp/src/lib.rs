@@ -201,13 +201,25 @@ impl Server {
             return Err(RpcError::params("`tools/call` requires a string `name`"));
         };
         let no_args = json!({});
-        let args = params.get("arguments").unwrap_or(&no_args);
+        // Some hosts send `null` for what they leave out.
+        let args = params
+            .get("arguments")
+            .filter(|a| !a.is_null())
+            .unwrap_or(&no_args);
         if !args.is_object() {
             return Err(RpcError::params("`arguments` must be an object"));
         }
         let Some(tool) = self.tools.iter().find(|t| t.name == name) else {
             return Err(RpcError::params(&format!("Unknown tool: {name}")));
         };
+
+        let required = tool.input_schema["required"].as_array();
+        let is_required = |name: &str| required.is_some_and(|r| r.iter().any(|n| n == name));
+        let mut args = args.clone();
+        if let Some(fields) = args.as_object_mut() {
+            fields.retain(|name, value| !value.is_null() || is_required(name));
+        }
+        let args = &args;
 
         let mut problems = Vec::new();
         check_schema(args, &tool.input_schema, "", &mut problems);
@@ -295,7 +307,7 @@ impl Session<'_> {
             return invalid(None, "a message must be a JSON object");
         };
         let id = fields.get("id");
-        if id.is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64())) {
+        if id.is_some_and(|id| !(id.is_string() || id.as_f64().is_some_and(|n| n.fract() == 0.0))) {
             return invalid(None, "`id` must be a string or an integer");
         }
         let Some(method) = fields.get("method") else {
@@ -558,6 +570,18 @@ mod tests {
             .session()
             .handle(msg)
             .expect("request gets a response")
+    }
+
+    #[test]
+    fn null_stands_for_an_argument_left_out() {
+        let reply = call("echo", json!({"text": "hi", "loud": null, "tags": null}));
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        // Not for one that is required.
+        let reply = call("echo", json!({"text": null}));
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        let reply = call("echo", Value::Null);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("missing required argument `text`"), "{text}");
     }
 
     fn call(name: &str, arguments: Value) -> Value {

@@ -50,8 +50,9 @@ avatar lint  avatar.unitypackage
 avatar stats avatar.unitypackage --json
 ```
 
-A package carries no VPM manifest, so the missing-SDK warning (`VRC001`) is not raised. Assets the
-exporter left out are reported as missing references, because within the package they are.
+A package carries no VPM manifest, so the missing-SDK warning (`VRC001`) is not raised. Packages the
+avatar relies on (the VRChat SDK's own clips, for a start) aren't in there either, so a reference to an
+asset the package doesn't contain is a note rather than a warning.
 
 ## Extracting — `avatar unitypackage extract -o <dir>`
 

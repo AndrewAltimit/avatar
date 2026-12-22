@@ -112,7 +112,8 @@ pub fn run(path: &Path) -> Result<LintReport> {
 /// Lint loose project files — a `.unitypackage`'s contents, or part of an `Assets/` tree — whose
 /// paths in `source` are project-relative. `label` becomes the report's `project_root`. Such a set
 /// normally carries no VPM manifest, so the missing-SDK warning (`VRC001`) is only raised when
-/// there is one to judge by.
+/// there is one to judge by. Nor does it carry the packages an avatar relies on (the VRChat SDK's own
+/// clips and menus, for a start), so without any a reference to an absent asset is only a note.
 pub fn run_loose(source: &dyn ProjectSource, label: &str) -> Result<LintReport> {
     let project = UnityProject::load(source, Path::new(""))?;
     let mut report = run_in(source, &project)?;
@@ -120,8 +121,26 @@ pub fn run_loose(source: &dyn ProjectSource, label: &str) -> Result<LintReport> 
     if !source.is_file(Path::new("Packages/vpm-manifest.json")) {
         report.diagnostics.retain(|d| d.code != "VRC001");
     }
+    let has_packages = source
+        .walk(Path::new("Packages"))
+        .iter()
+        .any(|p| p.extension().is_some_and(|e| e == "meta"));
+    if !has_packages {
+        for d in &mut report.diagnostics {
+            if d.message.contains(MISSING) {
+                d.severity = Severity::Info;
+                d.message = d.message.replace(MISSING, "that is not among these files");
+                d.hint = Some(
+                    "Fine if it comes from a package such as the VRChat SDK. Otherwise it was left out, moved or deleted.".into(),
+                );
+            }
+        }
+    }
     Ok(report)
 }
+
+/// How messages describe a reference to a GUID nothing in the project has.
+const MISSING: &str = "missing from the project";
 
 /// [`run`] over any [`ProjectSource`] — e.g. an unextracted `.unitypackage`.
 pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<LintReport> {
@@ -207,9 +226,26 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
         source,
         &project.root,
         &descriptors,
+        &menu_assets,
         &guid_to_path,
         &mut unreadable,
     );
+    // Whether something these files would have told us is missing, so that not finding it in the
+    // files we could read proves nothing.
+    let unread_kind = |kind| {
+        let mut files = unreadable.files.keys();
+        files.any(|rel| AssetKind::of(Path::new(rel)) == Some(kind))
+    };
+    let unread_ref = |r: &AssetRef| {
+        let path = r.guid.as_deref().and_then(|g| guid_to_path.get(g));
+        path.is_some_and(|rel| unreadable.files.contains_key(rel))
+    };
+    let unread_parameters = descriptors
+        .iter()
+        .any(|(_, d)| unread_ref(&d.expression_parameters));
+    let unread_menu = descriptors
+        .iter()
+        .any(|(_, d)| unread_ref(&d.expressions_menu));
 
     // --- Parameter rules ---
     let declared_params: BTreeSet<String> = parameter_assets
@@ -227,7 +263,9 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
     // --- Menu rules ---
     for (file, menu) in &menu_assets {
         check_menu_size(file, menu, &mut diagnostics);
-        check_menu_param_refs(file, menu, &declared_params, &mut diagnostics);
+        if !unread_parameters {
+            check_menu_param_refs(file, menu, &declared_params, &mut diagnostics);
+        }
         check_menu_empty_controls(file, menu, &mut diagnostics);
         check_sub_menus(file, menu, &guid_to_path, &mut diagnostics);
     }
@@ -308,6 +346,7 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
             desc,
             &params_by_guid,
             &controllers_by_guid,
+            &guid_to_path,
             &mut diagnostics,
         );
         check_descriptor_write_defaults(file, desc, &controllers_by_guid, &mut diagnostics);
@@ -319,7 +358,8 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
             &mut diagnostics,
         );
     }
-    if descriptors.is_empty() && project.has_avatar_sdk() {
+    if descriptors.is_empty() && project.has_avatar_sdk() && !unread_kind(AssetKind::PrefabOrScene)
+    {
         diagnostics.push(Diagnostic {
             severity: Severity::Info,
             code: "VRC002",
@@ -344,12 +384,14 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
     // --- Project-wide expression-parameter usage (VRC012) ---
     // A superset of the per-descriptor VRC036: a declared expression parameter whose name appears
     // in no menu control, no animator condition, and no blend tree anywhere in the project.
-    check_orphan_expression_params(
-        &parameter_assets,
-        menu_assets.iter().chain(&package.menus),
-        controllers.iter().chain(&package.controllers),
-        &mut diagnostics,
-    );
+    if !unread_menu && !unread_kind(AssetKind::Controller) {
+        check_orphan_expression_params(
+            &parameter_assets,
+            menu_assets.iter().chain(&package.menus),
+            controllers.iter().chain(&package.controllers),
+            &mut diagnostics,
+        );
+    }
 
     // --- Avatar-Dynamics (PhysBone) rules ---
     for (file, parsed) in &prefab_scene_files {
@@ -571,7 +613,7 @@ fn check_sub_menus(
         }
         let problem = match control.sub_menu.guid.as_deref() {
             Some(guid) if !guid_to_path.contains_key(guid) => {
-                format!("points at a sub-menu missing from the project (guid {guid})")
+                format!("points at a sub-menu {MISSING} (guid {guid})")
             }
             None if !control.sub_menu.is_set() => "has no sub-menu assigned".to_string(),
             _ => continue,
@@ -632,7 +674,7 @@ fn check_descriptor_refs(
                 severity: Severity::Warn,
                 code: "VRC032",
                 message: format!(
-                    "{} playable layer references an animator controller missing from the project (guid {guid})",
+                    "{} playable layer references an animator controller {MISSING} (guid {guid})",
                     layer.type_name()
                 ),
                 file: Some(file.to_string()),
@@ -675,7 +717,7 @@ fn check_expression_ref(
         None => out.push(Diagnostic {
             severity: Severity::Warn,
             code,
-            message: format!("Avatar's {label} reference points at a missing asset (guid {guid})"),
+            message: format!("Avatar's {label} reference points at an asset {MISSING} (guid {guid})"),
             file: Some(file.to_string()),
             hint: Some(format!(
                 "The {label} asset was moved or deleted; reassign it on the Avatar Descriptor."
@@ -812,7 +854,12 @@ fn check_descriptor_viseme_mesh_shapes(
     let available: BTreeSet<String> = scene
         .blendshape_channels()
         .into_iter()
-        .map(|c| c.name)
+        .flat_map(|c| {
+            // YAML reads a shape called `01` as the number 1, so accept it under that name too.
+            let as_number = c.name.parse::<i64>().map(|n| n.to_string());
+            [Some(c.name), as_number.ok()]
+        })
+        .flatten()
         .collect();
     let missing: Vec<String> = desc
         .viseme_blendshapes
@@ -827,7 +874,7 @@ fn check_descriptor_viseme_mesh_shapes(
             message: format!(
                 "Viseme blendshape(s) {} not found among the {} morph channel(s) of the viseme mesh's source FBX ({rel})",
                 missing.join(", "),
-                available.len(),
+                scene.blendshape_channels().len(),
             ),
             file: Some(file.to_string()),
             hint: Some(
@@ -1007,6 +1054,7 @@ fn check_descriptor_param_wiring(
     desc: &AvatarDescriptor,
     params_by_guid: &BTreeMap<&str, &ExpressionParameters>,
     controllers_by_guid: &BTreeMap<&str, &AnimatorController>,
+    guid_to_path: &BTreeMap<String, String>,
     out: &mut Vec<Diagnostic>,
 ) {
     if !desc.custom_expressions {
@@ -1026,17 +1074,18 @@ fn check_descriptor_param_wiring(
     // controllers that resolve. (Default layers use VRChat's built-in controllers, which aren't in
     // the project, so we can't and shouldn't reason about them here.)
     let mut animator_params: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
+    let mut unknown_controllers = false;
     let mut resolved_controllers = 0usize;
     for layer in desc.animation_layers() {
         if layer.is_default {
             continue;
         }
-        let Some(controller) = layer
-            .controller
-            .guid
-            .as_deref()
-            .and_then(|g| controllers_by_guid.get(g))
-        else {
+        let Some(guid) = layer.controller.guid.as_deref() else {
+            continue;
+        };
+        let Some(controller) = controllers_by_guid.get(guid) else {
+            // Gone altogether is VRC032's business; there, but not something we could read, is not.
+            unknown_controllers |= guid_to_path.contains_key(guid);
             continue;
         };
         resolved_controllers += 1;
@@ -1052,10 +1101,13 @@ fn check_descriptor_param_wiring(
         return;
     }
 
-    for p in &params.parameters {
+    for p in params.parameters.iter().filter(|p| !p.name.is_empty()) {
         match animator_params.get(p.name.as_str()) {
             None => {
-                if is_builtin(&p.name) || DEFAULT_LAYER_EXPRESSION_PARAMS.contains(&p.name.as_str())
+                // The controller we couldn't read may well use it.
+                if unknown_controllers
+                    || is_builtin(&p.name)
+                    || DEFAULT_LAYER_EXPRESSION_PARAMS.contains(&p.name.as_str())
                 {
                     continue;
                 }
@@ -1311,7 +1363,7 @@ fn check_controller_motions(
                 severity: Severity::Warn,
                 code: "VRC046",
                 message: format!(
-                    "A state or blend tree references a motion missing from the project (guid {guid})"
+                    "A state or blend tree references a motion {MISSING} (guid {guid})"
                 ),
                 file: Some(file.to_string()),
                 hint: Some(
@@ -1892,7 +1944,8 @@ fn binary_diagnostic(what: &str, file: &str) -> Diagnostic {
     }
 }
 
-/// The expression assets and animator controllers that descriptors reference under `Packages/`.
+/// The expression assets and animator controllers used from `Packages/`: those the descriptors
+/// reference, and the sub-menus reachable from any menu.
 #[derive(Default)]
 struct PackageAssets {
     parameters: Vec<(String, ExpressionParameters)>,
@@ -1905,21 +1958,31 @@ impl PackageAssets {
         source: &dyn ProjectSource,
         root: &Path,
         descriptors: &[(String, AvatarDescriptor)],
+        menus: &[(String, ExpressionsMenu)],
         guid_to_path: &BTreeMap<String, String>,
         unreadable: &mut Unreadable,
     ) -> Self {
-        let used: BTreeSet<&String> = descriptors
+        let resolve = |r: &AssetRef| {
+            let rel = guid_to_path.get(r.guid.as_deref()?)?;
+            rel.starts_with("Packages/").then_some(rel)
+        };
+        let sub_menus = |menu: &ExpressionsMenu| -> Vec<&String> {
+            let refs = menu.controls.iter().map(|c| &c.sub_menu);
+            refs.filter_map(resolve).collect()
+        };
+        let mut used: BTreeSet<&String> = descriptors
             .iter()
             .flat_map(|(_, desc)| {
                 [&desc.expression_parameters, &desc.expressions_menu]
                     .into_iter()
                     .chain(desc.animation_layers().map(|l| &l.controller))
             })
-            .filter_map(|r| guid_to_path.get(r.guid.as_deref()?))
-            .filter(|rel| rel.starts_with("Packages/"))
+            .filter_map(resolve)
             .collect();
+        used.extend(menus.iter().flat_map(|(_, menu)| sub_menus(menu)));
+        let mut queue: Vec<&String> = used.iter().copied().collect();
         let mut out = PackageAssets::default();
-        for rel in used {
+        while let Some(rel) = queue.pop() {
             let Some(kind) = AssetKind::of(Path::new(rel)) else {
                 continue;
             };
@@ -1935,7 +1998,10 @@ impl PackageAssets {
             for vrc in asset.vrc {
                 match vrc {
                     VrcAsset::Parameters(p) => out.parameters.push((rel.clone(), p)),
-                    VrcAsset::Menu(m) => out.menus.push((rel.clone(), m)),
+                    VrcAsset::Menu(m) => {
+                        queue.extend(sub_menus(&m).into_iter().filter(|rel| used.insert(rel)));
+                        out.menus.push((rel.clone(), m));
+                    }
                     VrcAsset::Descriptor(_) => {}
                 }
             }

@@ -311,47 +311,85 @@ pub fn resolve_constraints(file: &UnityFile) -> Constraints {
         sources.insert(doc.file_id, read_from);
     }
 
-    let depth = (!unresolved).then(|| {
-        let mut memo = HashMap::new();
-        let mut on_stack = HashSet::new();
-        sources
-            .keys()
-            .map(|&id| chain_depth(id, &sources, &constraints_on_go, &mut memo, &mut on_stack))
-            .max()
-            .unwrap_or(0)
-    });
+    let depth = (!unresolved).then(|| longest_chain(&sources, &constraints_on_go));
     Constraints {
         count: sources.len() as u64,
         depth,
     }
 }
 
-/// Length (in constraints) of the longest chain starting at constraint `id` and following its
-/// sources to other constraints. A standalone constraint has depth 1. Memoized; cycle-safe.
-fn chain_depth(
-    id: i64,
+/// Length, in constraints, of the longest chain of constraints reading from one another. A standalone
+/// constraint has length 1; constraints that read from each other in a circle all count, once each.
+///
+/// Tarjan's algorithm, on an explicit stack since a file can chain any number of constraints: it
+/// completes each circle (or single constraint) after everything that one reads from.
+fn longest_chain(
     sources: &HashMap<i64, Vec<i64>>,
     constraints_on_go: &HashMap<i64, Vec<i64>>,
-    memo: &mut HashMap<i64, u64>,
-    on_stack: &mut HashSet<i64>,
 ) -> u64 {
-    if let Some(&d) = memo.get(&id) {
-        return d;
+    struct Visit {
+        id: i64,
+        feeders: Vec<i64>,
+        /// Discovery order, and the earliest-discovered open constraint reachable from here.
+        order: usize,
+        low: usize,
+        /// Longest chain among the finished constraints reachable from here.
+        longest: u64,
     }
-    if !on_stack.insert(id) {
-        return 1; // cycle: count this node once and stop.
-    }
-    let mut best = 1u64;
-    for go in sources.get(&id).into_iter().flatten() {
-        for &feeder in constraints_on_go.get(go).into_iter().flatten() {
-            if feeder != id {
-                best =
-                    best.max(1 + chain_depth(feeder, sources, constraints_on_go, memo, on_stack));
+    let visit = |id: i64, order: usize| Visit {
+        id,
+        feeders: sources[&id]
+            .iter()
+            .filter_map(|go| constraints_on_go.get(go))
+            .flatten()
+            .copied()
+            .collect(),
+        order,
+        low: order,
+        longest: 0,
+    };
+
+    let mut order_of: HashMap<i64, usize> = HashMap::new();
+    let mut finished: HashMap<i64, u64> = HashMap::new();
+    let mut open: Vec<i64> = Vec::new();
+    let mut best = 0;
+    for &start in sources.keys() {
+        if order_of.contains_key(&start) {
+            continue;
+        }
+        order_of.insert(start, order_of.len());
+        open.push(start);
+        let mut path = vec![visit(start, order_of[&start])];
+        while let Some(top) = path.last_mut() {
+            if let Some(feeder) = top.feeders.pop() {
+                if let Some(&length) = finished.get(&feeder) {
+                    top.longest = top.longest.max(length);
+                } else if let Some(&order) = order_of.get(&feeder) {
+                    top.low = top.low.min(order);
+                } else {
+                    let order = order_of.len();
+                    order_of.insert(feeder, order);
+                    open.push(feeder);
+                    path.push(visit(feeder, order));
+                }
+                continue;
+            }
+            let (id, order, low, mut longest) = (top.id, top.order, top.low, top.longest);
+            path.pop();
+            if low == order {
+                // Everything opened since `id` reads, directly or not, from `id` and back.
+                let from = open.iter().rposition(|&o| o == id).unwrap_or(0);
+                let circle = open.split_off(from);
+                longest += circle.len() as u64;
+                best = best.max(longest);
+                finished.extend(circle.into_iter().map(|c| (c, longest)));
+            }
+            if let Some(parent) = path.last_mut() {
+                parent.low = parent.low.min(low);
+                parent.longest = parent.longest.max(longest);
             }
         }
     }
-    on_stack.remove(&id);
-    memo.insert(id, best);
     best
 }
 
@@ -400,6 +438,34 @@ pub fn mobile_caps_exceeded(file: &UnityFile) -> Vec<CapExceeded> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each constraint sits on the GameObject of the same number and reads from the listed ones.
+    fn chain(reads: &[(i64, &[i64])]) -> u64 {
+        let sources = reads
+            .iter()
+            .map(|&(id, from)| (id, from.to_vec()))
+            .collect();
+        let on_go = reads.iter().map(|&(id, _)| (id, vec![id])).collect();
+        longest_chain(&sources, &on_go)
+    }
+
+    #[test]
+    fn chains_through_a_circle_have_one_length() {
+        assert_eq!(chain(&[]), 0);
+        assert_eq!(chain(&[(1, &[1])]), 1, "reading from itself is no chain");
+        assert_eq!(chain(&[(1, &[2]), (2, &[3, 4]), (3, &[]), (4, &[3])]), 4);
+        // 1 and 2 read from each other, 3 from 1, 4 from 3. Hash order varies between maps.
+        for _ in 0..50 {
+            assert_eq!(chain(&[(1, &[2]), (2, &[1]), (3, &[1]), (4, &[3])]), 4);
+        }
+    }
+
+    #[test]
+    fn a_very_long_chain_does_not_overflow_the_stack() {
+        let sources = (0..200_000).map(|i| (i, vec![i + 1])).collect();
+        let on_go = (0..200_000).map(|i| (i, vec![i])).collect();
+        assert_eq!(longest_chain(&sources, &on_go), 200_000);
+    }
 
     fn parse(text: &str) -> UnityFile {
         UnityFile::parse(text).unwrap()

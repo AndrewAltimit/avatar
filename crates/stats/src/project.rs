@@ -150,7 +150,9 @@ pub fn analyze_project_in(
     let candidates: Vec<&PathBuf> = files.iter().filter(|p| is_scene_or_prefab(p)).collect();
     // Only avatar-defining files are kept; the rest are dropped as soon as they are parsed.
     let avatars = par_map(&candidates, |path| {
-        let text = source.read_text(path)?;
+        // One bad byte shouldn't hide an avatar, so decode leniently, as lint does.
+        let bytes = source.read(path).ok()?;
+        let text = String::from_utf8_lossy(&bytes);
         // Few files declare an avatar, and parsing a big scene to find that out is slow. These are
         // the fields a descriptor is recognized by.
         if !(text.contains("baseAnimationLayers") && text.contains("ViewPosition")) {

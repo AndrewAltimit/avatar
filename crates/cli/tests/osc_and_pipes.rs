@@ -43,6 +43,11 @@ fn osc_send_types_values_as_documented() {
     assert!(ends_with(&sent_by(&["send", "E", "true"]), 'T', &[]));
     let float = (-0.5f32).to_be_bytes();
     assert!(ends_with(&sent_by(&["send", "E", "-0.5"]), 'f', &float));
+    let small = (-1e-3f32).to_be_bytes();
+    assert!(ends_with(&sent_by(&["send", "E", "-1e-3"]), 'f', &small));
+    assert!(ends_with(&sent_by(&["send", "E", "-.5"]), 'f', &float));
+    let after_flag = sent_by(&["send", "E", "--type", "float", "-2"]);
+    assert!(ends_with(&after_flag, 'f', &(-2f32).to_be_bytes()));
     // Every type can be forced.
     let forced = |t| sent_by(&["send", "E", "1", "--type", t]);
     assert!(ends_with(&forced("bool"), 'T', &[]));

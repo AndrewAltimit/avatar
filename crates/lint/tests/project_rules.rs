@@ -362,3 +362,122 @@ fn mobile_advisories() {
     let found = lint_avatar(&(contacts(17) + &second));
     assert!(with_code(&found, "VRC053").is_empty());
 }
+
+/// A `.unitypackage` or a lone `Assets/` folder doesn't bring the SDK's own clips and menus along.
+#[test]
+fn without_any_packages_an_absent_asset_is_only_a_note() {
+    let sub = format!("fileID: 11400000, guid: {GUID_D}, type: 2");
+    let menu = menu(&control("More", 103, "", &sub));
+    let fx = controller(&[], GUID_D);
+    let prefab = avatar(GUID_A, GUID_B, GUID_C, "");
+    let codes = ["VRC023", "VRC030", "VRC031", "VRC032", "VRC046"];
+    let mut files = vec![
+        ("Assets/A.prefab", "", prefab.as_str()),
+        ("Assets/M.asset", "", &menu),
+        ("Assets/FX.controller", "", &fx),
+    ];
+    let found = lint(&files);
+    for code in codes {
+        let d = with_code(&found, code);
+        assert_eq!((d.len(), d[0].severity), (1, Severity::Info), "{code}");
+        assert!(d[0].message.contains("not among these files"));
+    }
+    // With packages present the asset really is gone.
+    files.push((
+        "Packages/com.x/x.txt",
+        "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "",
+    ));
+    let found = lint(&files);
+    for code in codes {
+        assert_eq!(
+            with_code(&found, code)[0].severity,
+            Severity::Warn,
+            "{code}"
+        );
+    }
+}
+
+/// What an unreadable file contains is unknown, not empty.
+#[test]
+fn an_unreadable_file_is_not_taken_for_an_empty_one() {
+    let binary: &[u8] = b"\0\0\0\x16\0\0\xff\xfe\x80";
+    let prefab = avatar(GUID_A, GUID_B, GUID_C, "").replace(
+        "  baseAnimationLayers:\n",
+        &format!(
+            "  baseAnimationLayers:\n  - type: 2\n    isDefault: 0\n    \
+             animatorController: {{fileID: 9100000, guid: {GUID_D}, type: 2}}\n"
+        ),
+    );
+    let hat = params(&[("Hat", 2, "")]);
+    let menu = menu(&control("Hat", 102, "Hat", "fileID: 0"));
+    let no_params = controller(&[], GUID_D);
+    let project = |params: &[u8], fx: &[u8], menu: &[u8]| {
+        lint_bytes(&[
+            ("Assets/A.prefab", "", prefab.as_bytes()),
+            ("Assets/P.asset", GUID_A, params),
+            ("Assets/M.asset", GUID_B, menu),
+            ("Assets/FX.controller", GUID_C, fx),
+            ("Assets/Gesture.controller", GUID_D, no_params.as_bytes()),
+        ])
+    };
+    let (hat, menu, fx) = (hat.as_bytes(), menu.as_bytes(), no_params.as_bytes());
+    let empty = b"--- !u!114 &11400000\nMonoBehaviour:\n  controls: []\n";
+    let empty_params = b"--- !u!114 &11400000\nMonoBehaviour:\n  parameters: []\n";
+
+    // Each finding is there when the file is readable, and goes when it isn't.
+    assert_eq!(
+        with_code(&project(empty_params, fx, menu), "VRC021").len(),
+        1
+    );
+    assert_eq!(with_code(&project(binary, fx, menu), "VRC021").len(), 0);
+    assert_eq!(with_code(&project(hat, fx, menu), "VRC036").len(), 1);
+    assert_eq!(with_code(&project(hat, binary, menu), "VRC036").len(), 0);
+    assert_eq!(with_code(&project(hat, fx, empty), "VRC012").len(), 1);
+    assert_eq!(with_code(&project(hat, binary, empty), "VRC012").len(), 0);
+    assert_eq!(with_code(&project(hat, fx, binary), "VRC012").len(), 0);
+}
+
+#[test]
+fn blank_parameter_rows_are_not_unused_parameters() {
+    let found = lint(&[
+        ("Assets/A.prefab", "", &avatar(GUID_A, GUID_B, GUID_C, "")),
+        (
+            "Assets/P.asset",
+            GUID_A,
+            &params(&[("", 2, ""), ("Hat", 2, "")]),
+        ),
+        ("Assets/FX.controller", GUID_C, &controller(&[], GUID_D)),
+    ]);
+    let unused = with_code(&found, "VRC036");
+    assert_eq!(unused.len(), 1, "{found:?}");
+    assert!(unused[0].message.contains("'Hat'"));
+}
+
+#[test]
+fn sub_menus_in_packages_count_as_using_a_parameter() {
+    let sub = |guid: &str| format!("fileID: 11400000, guid: {guid}, type: 2");
+    // Assets menu -> package menu <-> package menu, the last one using the parameter.
+    let found = lint(&[
+        ("Assets/P.asset", GUID_A, &params(&[("Hat", 2, "")])),
+        (
+            "Assets/M.asset",
+            GUID_B,
+            &menu(&control("A", 103, "", &sub(GUID_C))),
+        ),
+        (
+            "Packages/com.x/1.asset",
+            GUID_C,
+            &menu(&control("B", 103, "", &sub(GUID_D))),
+        ),
+        (
+            "Packages/com.x/2.asset",
+            GUID_D,
+            &menu(
+                &(control("Hat", 102, "Hat", "fileID: 0")
+                    + &control("Back", 103, "", &sub(GUID_C))),
+            ),
+        ),
+    ]);
+    assert!(with_code(&found, "VRC012").is_empty(), "{found:?}");
+}

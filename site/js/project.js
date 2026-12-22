@@ -22,18 +22,22 @@ const plural = (n, word) => `${fmt(n)} ${word}${n === 1 ? '' : 's'}`;
 // Which dropped files the rules can use. Everything else is never read.
 // ---------------------------------------------------------------------------
 
+/** Unity's caches and builds, which sit beside Assets/ and Packages/. Inside those, the names are ordinary folders. */
 const SKIP_DIRS = new Set(['Library', 'Temp', 'Logs', 'obj', 'Build', 'Builds', 'UserSettings', '.git', '.vs']);
-const WANTED = /\.(meta|asset|prefab|unity|controller|anim|mat|shader|fbx|png|jpe?g|psd|tga|bmp|tiff?|exr|unitypackage)$/i;
+const WANTED = /\.(meta|asset|prefab|unity|controller|anim|mat|shader|fbx|png|jpe?g|psd|tga|bmp|tiff?|exr)$/i;
 /** Text-serialized assets this large are baked data (lighting, terrain, meshes), not avatar setup. */
 const MAX_ASSET_BYTES = 64 * 1024 * 1024;
 
+const skipped = segments => {
+  const root = segments.findIndex(s => s === 'Assets' || s === 'Packages');
+  return segments.slice(0, root < 0 ? undefined : root).some(s => SKIP_DIRS.has(s));
+};
+
 function wanted(path, size) {
-  const segments = path.split('/');
-  if (segments.some(s => SKIP_DIRS.has(s))) return false;
+  // A package inside a project folder is a file someone kept there, not part of the project.
+  if (/\.unitypackage$/i.test(path)) return !path.includes('/');
+  if (skipped(path.split('/'))) return false;
   if (/(^|\/)(vpm-manifest\.json|ProjectVersion\.txt)$/.test(path)) return true;
-  // Installed packages matter only as reference targets: their .meta files carry the guids.
-  const root = segments.find(s => s === 'Assets' || s === 'Packages');
-  if (root === 'Packages') return path.endsWith('.meta');
   return WANTED.test(path) && !(/\.asset$/i.test(path) && size > MAX_ASSET_BYTES);
 }
 
@@ -47,7 +51,7 @@ async function collectDropped(dt) {
     if (entry.isFile) {
       const file = await new Promise((ok, err) => entry.file(ok, err)).catch(() => null);
       if (file && wanted(path, file.size)) out.push({ path, file });
-    } else if (!SKIP_DIRS.has(entry.name)) {
+    } else if (!skipped(path.split('/'))) {
       const reader = entry.createReader();
       for (;;) {
         const batch = await new Promise((ok, err) => reader.readEntries(ok, err)).catch(() => []);
@@ -189,9 +193,10 @@ function renderReport(r) {
 function boot() {
   document.body.classList.add('an-page');
   const drop = $('pc-drop'), status = $('pc-status'), results = $('pc-results'), download = $('pc-download');
-  let worker = null, report = null;
+  let worker = null, report = null, latest = 0;
 
   function run(job, label) {
+    latest++;
     worker?.terminate();  // A newer drop replaces a check still in progress.
     results.replaceChildren();
     download.hidden = true;
@@ -236,7 +241,9 @@ function boot() {
     e.preventDefault();
     drop.classList.remove('an-over');
     status.textContent = 'Listing files…';
-    check(await collectDropped(e.dataTransfer));
+    const mine = ++latest;
+    const files = await collectDropped(e.dataTransfer);
+    if (mine === latest) check(files);  // Otherwise something newer was dropped or picked meanwhile.
   });
   download.addEventListener('click', () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));

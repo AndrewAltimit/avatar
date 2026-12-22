@@ -26,7 +26,10 @@ fn memory_and_disk_reports_match() {
     ] {
         let root = corpus(format!("projects/{project}"));
         let mut disk = avatar_lint::run(&root).unwrap();
-        let memory = avatar_lint::run_loose(&load(&root), "label").unwrap();
+        let source = load(&root);
+        let unity = avatar_vpm::UnityProject::load(&source, Path::new("")).unwrap();
+        let mut memory = avatar_lint::run_in(&source, &unity).unwrap();
+        memory.project_root = "label".into();
         assert!(!disk.diagnostics.is_empty(), "{project} exercises rules");
         disk.project_root = "label".into();
         assert_eq!(
