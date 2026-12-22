@@ -245,6 +245,11 @@ Built for the mikunpc calm-blink dial (the wand touchpad centre wouldn't deliver
 gesture, so the same Neutral→eyes-closed blend the Fist state plays became an Action-Menu radial
 — dial depth = blink depth). `avatar lint` cross-checks the three assets after the splice.
 
+All three edits are built and checked before any file is written. The command refuses, changing
+nothing, if a file is missing or unreadable, if the parameter is already declared in the controller or
+the parameters asset (exact name; omit `--parameters` if it is already set up there), or if the menu
+already has VRChat's maximum of 8 controls.
+
 ### 5. The toggle bundle (`avatar toggle`) — the end-to-end composite
 
 A working in-game toggle needs five cooperating assets; the `toggle` module assembles all of them
@@ -278,7 +283,9 @@ Seven subcommands in `avatar-cli` (`cmd/anim_gen.rs`, `cmd/toggle.rs`) drive the
 | `avatar toggle --name N [--toggle PATH]… [--blendshape PATH:SHAPE:VALUE]… -o DIR` | the ten-file toggle bundle above | `--param`, `--menu-label`, `--unsaved`, `--default-on` |
 
 `avatar toggle` writes into a *directory* (`-o DIR`, created if missing); the overwrite check runs
-across the whole bundle before any file is written, so a partial bundle is never left behind.
+across the whole bundle before any file is written, so a partial bundle is never left behind. `--name`
+starts every file name, so it is refused if it is not a valid one on Windows (`<>:"/\|?*`, control
+characters, a trailing dot or space, `CON`/`NUL`/`COM1`/…); `--param` and `--menu-label` take any text.
 
 Shared flags on the five single-asset emitters (`clip`/`blendtree`/`controller`/`params`/`menu`;
 `puppet` edits its targets in place behind the same `--dry-run`/`--force` guard):
@@ -287,7 +294,8 @@ Shared flags on the five single-asset emitters (`clip`/`blendtree`/`controller`/
   stdout.
 - **`--dry-run`** previews without writing (reports the byte count and target to stderr, creates
   nothing). **`--force`** permits overwriting an existing output file; without it a write to an
-  existing path is refused, so a generator run can never silently clobber an asset.
+  existing path is refused, so a generator run can never silently clobber an asset. Files are
+  replaced atomically (temporary file in the same directory, then rename).
 - **`--json`** switches stdout from the raw YAML to a machine-readable report — the allocated
   fileID(s), the parsed child clips, the wiring note (for `blendtree`), the output path, a `written`
   flag, and the YAML itself embedded under `yaml`. This lets an agent wire the asset (e.g. point a
@@ -328,6 +336,8 @@ output. It enforces the conventions Unity's serializer uses and an import depend
   `{fileID: N, guid: G, type: T}`); a null reference is `{fileID: 0}`;
 - floats printed Unity-style — integral values as bare integers (`0`, `1`, not `0.0`), fractional
   values at shortest round-tripping precision (`fmt_f32`);
+- names, paths and parameters quoted as Unity quotes them, only where YAML needs it (`kv_str` /
+  `item_str` over the shared [`quote_scalar`](unity-yaml-edit.md#library-api));
 - the `%YAML 1.1` / `%TAG !u! tag:unity3d.com,2011:` preamble on a full file.
 
 `ObjectRef` models a reference (`local`, `external`, `null`) and renders the inline form.

@@ -178,7 +178,7 @@ impl AnimationClip {
             e.kv("m_CorrespondingSourceObject", "{fileID: 0}");
             e.kv("m_PrefabInstance", "{fileID: 0}");
             e.kv("m_PrefabAsset", "{fileID: 0}");
-            e.kv("m_Name", &self.name);
+            e.kv_str("m_Name", &self.name);
             e.kv_i64("serializedVersion", 6);
             e.kv_i64("m_Legacy", 0);
             e.kv_i64("m_Compressed", 0);
@@ -240,8 +240,8 @@ fn emit_float_curve(e: &mut Emitter, c: &FloatCurve) {
             e.kv_i64("m_PostInfinity", 2);
             e.kv_i64("m_RotationOrder", 4);
         });
-        e.kv("attribute", &c.attribute);
-        e.kv("path", &c.path);
+        e.kv_str("attribute", &c.attribute);
+        e.kv_str("path", &c.path);
         e.kv_i64("classID", c.class_id);
         match &c.script {
             Some(guid) => e.kv(

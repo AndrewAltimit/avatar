@@ -1,7 +1,7 @@
 //! `avatar anim-gen` — generate Unity animation assets (`.anim` clips, FX analog-gesture
 //! blend trees).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use avatar_anim_gen::{
@@ -11,7 +11,10 @@ use avatar_anim_gen::{
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::cmd::{WriteGuard, write_out_guarded};
+use crate::cmd::{WriteGuard, write_files_guarded, write_out_guarded};
+
+/// Controls VRChat allows on one expressions menu page.
+const MAX_MENU_CONTROLS: usize = 8;
 
 #[derive(Subcommand, Debug)]
 pub enum AnimGenCommand {
@@ -78,7 +81,59 @@ pub struct PuppetArgs {
     guard: WriteGuard,
 }
 
+/// Load `path` and locate its first document of `class_id`.
+fn load_for_edit(
+    path: &Path,
+    class_id: u32,
+    what: &str,
+) -> Result<(avatar_unity_yaml::EditableUnityFile, usize)> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let file = avatar_unity_yaml::EditableUnityFile::parse(&text)
+        .with_context(|| format!("parsing {}", path.display()))?;
+    let doc = file
+        .documents()
+        .iter()
+        .position(|d| d.class_id == class_id)
+        .with_context(|| {
+            format!(
+                "no {what} (class {class_id}) document in {}",
+                path.display()
+            )
+        })?;
+    Ok((file, doc))
+}
+
+/// Fail if an element of the list `list` already has the name `param` under `key`.
+fn ensure_undeclared(
+    file: &avatar_unity_yaml::EditableUnityFile,
+    doc: usize,
+    (list, key): (&str, &str),
+    param: &str,
+    path: &Path,
+) -> Result<()> {
+    use avatar_unity_yaml::{Seg, parse_path};
+    let list = parse_path(list);
+    let count = file
+        .sequence_len(doc, &list)
+        .with_context(|| format!("reading {}", path.display()))?;
+    for i in 0..count {
+        let mut at = list.clone();
+        at.extend([Seg::Index(i), Seg::Key(key.into())]);
+        // An element without the field declares nothing.
+        let name = file.get(doc, &at).ok().and_then(|v| v.scalar());
+        if name.as_deref() == Some(param) {
+            bail!(
+                "parameter '{param}' is already declared in {}",
+                path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 pub fn puppet(args: &PuppetArgs) -> Result<()> {
+    use avatar_anim_gen::yaml_emit::quote_scalar;
     use avatar_unity_yaml::{EditableUnityFile, parse_path};
 
     if args.clips.len() < 2 {
@@ -96,26 +151,16 @@ pub fn puppet(args: &PuppetArgs) -> Result<()> {
         .unwrap_or_else(|| format!("{} Puppet", args.param));
 
     // ---- FX controller: parameter + layer entry + gated fragment documents.
-    let text = std::fs::read_to_string(&args.controller)
-        .with_context(|| format!("reading {}", args.controller.display()))?;
-    let mut fx = EditableUnityFile::parse(&text)?;
-    let root = fx
-        .documents()
-        .iter()
-        .position(|d| d.class_id == 91)
-        .context("no AnimatorController (class 91) document in --controller")?;
-    let params_path = parse_path("m_AnimatorParameters");
-    let existing = fx.sequence_items(root, &params_path).unwrap_or_default();
-    if existing
-        .iter()
-        .any(|it| it.contains(&format!("m_Name: {}", args.param)))
-    {
-        bail!(
-            "parameter '{}' is already declared in {}",
-            args.param,
-            args.controller.display()
-        );
-    }
+    // Every edit is built and checked first; the files are only written once all of them succeed.
+    let mut edits: Vec<(&Path, String)> = Vec::new();
+    let (mut fx, root) = load_for_edit(&args.controller, 91, "AnimatorController")?;
+    ensure_undeclared(
+        &fx,
+        root,
+        ("m_AnimatorParameters", "m_Name"),
+        &args.param,
+        &args.controller,
+    )?;
 
     let mut tree = BlendTree::analog_gesture(&menu_name, &args.param);
     for (guid, threshold) in &clips {
@@ -149,7 +194,7 @@ pub fn puppet(args: &PuppetArgs) -> Result<()> {
 
     fx.append_sequence_item(
         root,
-        &params_path,
+        &parse_path("m_AnimatorParameters"),
         &format!(
             "m_Name: {}
 m_Type: 1
@@ -157,7 +202,7 @@ m_DefaultFloat: 0
 m_DefaultInt: 0
 m_DefaultBool: 0
 m_Controller: {{fileID: 0}}",
-            args.param
+            quote_scalar(&args.param)
         ),
     )?;
     fx.append_sequence_item(
@@ -165,7 +210,7 @@ m_Controller: {{fileID: 0}}",
         &parse_path("m_AnimatorLayers"),
         &format!(
             "serializedVersion: 5
-m_Name: {layer_name}
+m_Name: {}
 m_StateMachine: {{fileID: {sm_id}}}
 m_Mask: {{fileID: 0}}
 m_Motions: []
@@ -175,27 +220,20 @@ m_SyncedLayerIndex: -1
 m_DefaultWeight: 1
 m_IKPass: 0
 m_SyncedLayerAffectsTiming: 0
-m_Controller: {{fileID: 0}}"
+m_Controller: {{fileID: 0}}",
+            quote_scalar(&layer_name)
         ),
     )?;
     for (class_id, file_id, body) in &frag_docs {
         fx.append_document(*class_id, *file_id, body)?;
     }
-    let mut written = vec![];
-    if write_out_guarded(Some(&args.controller), &fx.into_string(), args.guard)? {
-        written.push(args.controller.display().to_string());
-    }
+    edits.push((&args.controller, fx.into_string()));
 
     // ---- Expression parameters asset.
     if let Some(path) = &args.parameters {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut f = EditableUnityFile::parse(&text)?;
-        let doc = f
-            .documents()
-            .iter()
-            .position(|d| d.class_id == 114)
-            .context("no MonoBehaviour document in --parameters")?;
+        let (mut f, doc) = load_for_edit(path, 114, "MonoBehaviour")?;
+        ensure_undeclared(&f, doc, ("parameters", "name"), &args.param, path)
+            .context("--parameters (omit it if the parameter is already set up)")?;
         f.append_sequence_item(
             doc,
             &parse_path("parameters"),
@@ -205,31 +243,33 @@ valueType: 1
 saved: {}
 defaultValue: {}
 networkSynced: 1",
-                args.param,
+                quote_scalar(&args.param),
                 (!args.unsaved) as i32,
                 args.default_value
             ),
         )?;
-        if write_out_guarded(Some(path), &f.into_string(), args.guard)? {
-            written.push(path.display().to_string());
-        }
+        edits.push((path, f.into_string()));
     }
 
     // ---- Expression menu asset.
     if let Some(path) = &args.menu {
-        let text =
-            std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        let mut f = EditableUnityFile::parse(&text)?;
-        let doc = f
-            .documents()
-            .iter()
-            .position(|d| d.class_id == 114)
-            .context("no MonoBehaviour document in --menu")?;
+        let (mut f, doc) = load_for_edit(path, 114, "MonoBehaviour")?;
+        let controls = parse_path("controls");
+        let count = f
+            .sequence_len(doc, &controls)
+            .with_context(|| format!("reading {}", path.display()))?;
+        if count >= MAX_MENU_CONTROLS {
+            bail!(
+                "{} already has {count} controls and a VRChat expressions menu holds at most \
+                 {MAX_MENU_CONTROLS}; add the dial to a sub-menu instead",
+                path.display()
+            );
+        }
         f.append_sequence_item(
             doc,
-            &parse_path("controls"),
+            &controls,
             &format!(
-                "name: {menu_name}
+                "name: {}
 icon: {{fileID: 0}}
 type: 203
 parameter:
@@ -239,13 +279,19 @@ subMenu: {{fileID: 0}}
 subParameters:
 - name: {}
 labels: []",
-                args.param
+                quote_scalar(&menu_name),
+                quote_scalar(&args.param)
             ),
         )?;
-        if write_out_guarded(Some(path), &f.into_string(), args.guard)? {
-            written.push(path.display().to_string());
-        }
+        edits.push((path, f.into_string()));
     }
+
+    let files: Vec<(&Path, &str)> = edits.iter().map(|(p, t)| (*p, t.as_str())).collect();
+    let written: Vec<String> = if write_files_guarded(&files, args.guard)? {
+        files.iter().map(|(p, _)| p.display().to_string()).collect()
+    } else {
+        Vec::new()
+    };
 
     if args.json {
         println!(
@@ -503,9 +549,9 @@ pub fn menu(args: &MenuArgs) -> Result<()> {
     if asset.controls.is_empty() {
         bail!("nothing to generate: pass at least one --toggle/--button/--radial/--submenu");
     }
-    if asset.controls.len() > 8 {
+    if asset.controls.len() > MAX_MENU_CONTROLS {
         bail!(
-            "a VRChat expressions menu holds at most 8 controls; got {} (split into sub-menus)",
+            "a VRChat expressions menu holds at most {MAX_MENU_CONTROLS} controls; got {} (split into sub-menus)",
             asset.controls.len()
         );
     }
@@ -787,4 +833,156 @@ pub(crate) fn parse_blendshape_spec(spec: &str) -> Result<(String, String, f32)>
         .parse()
         .with_context(|| format!("value '{value_str}' in blendshape '{spec}' is not a number"))?;
     Ok((path.to_string(), shape.to_string(), value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Command;
+    use crate::cmd::testutil::{TempDir, parse};
+    use avatar_unity_yaml::UnityFile;
+
+    const PRE: &str = avatar_anim_gen::yaml_emit::UNITY_PREAMBLE;
+
+    struct Assets {
+        dir: TempDir,
+        controller: String,
+        parameters: String,
+        menu: String,
+    }
+
+    impl Assets {
+        /// A controller declaring `GestureLeft`, a params asset, and a menu with `controls` entries.
+        fn new(controls: usize) -> Self {
+            let dir = TempDir::new();
+            let controller = dir.file(
+                "FX.controller",
+                &format!(
+                    "{PRE}--- !u!91 &9100000\nAnimatorController:\n  m_Name: FX\n  m_AnimatorParameters:\n  - m_Name: GestureLeft\n    m_Type: 3\n  m_AnimatorLayers: []\n"
+                ),
+            );
+            let parameters = dir.file(
+                "Params.asset",
+                &format!(
+                    "{PRE}--- !u!114 &11400000\nMonoBehaviour:\n  m_Name: P\n  parameters:\n  - name: Other\n    valueType: 1\n"
+                ),
+            );
+            let mut m = ExpressionsMenu::new("M");
+            for i in 0..controls {
+                m = m.control(MenuControlSpec::toggle(format!("c{i}"), "Other"));
+            }
+            let menu = dir.file("Menu.asset", &m.to_unity_yaml(11400000));
+            Assets {
+                dir,
+                controller,
+                parameters,
+                menu,
+            }
+        }
+
+        fn contents(&self) -> Vec<Option<String>> {
+            [&self.controller, &self.parameters, &self.menu]
+                .iter()
+                .map(|p| std::fs::read_to_string(p).ok())
+                .collect()
+        }
+
+        fn puppet(&self, param: &str, extra: &[&str]) -> Result<()> {
+            let mut args = vec![
+                "anim-gen",
+                "puppet",
+                "--controller",
+                &self.controller,
+                "--parameters",
+                &self.parameters,
+                "--menu",
+                &self.menu,
+                "--clip",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@0",
+                "--clip",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb@1",
+                "--param",
+                param,
+                "--force",
+            ];
+            args.extend(extra);
+            let Command::AnimGen(AnimGenCommand::Puppet(a)) = parse(&args) else {
+                unreachable!()
+            };
+            puppet(&a)
+        }
+    }
+
+    #[test]
+    fn puppet_writes_nothing_when_a_later_file_is_missing() {
+        let a = Assets::new(1);
+        let params = std::fs::read_to_string(&a.parameters).unwrap();
+        std::fs::remove_file(&a.parameters).unwrap();
+        let before = a.contents();
+        assert!(a.puppet("Blink", &[]).is_err());
+        assert_eq!(a.contents(), before);
+        // Fixing the cause and retrying works.
+        std::fs::write(&a.parameters, params).unwrap();
+        a.puppet("Blink", &[]).unwrap();
+        assert_eq!(
+            a.dir.entries(),
+            ["FX.controller", "Menu.asset", "Params.asset"]
+        );
+    }
+
+    #[test]
+    fn puppet_refuses_a_full_menu() {
+        let a = Assets::new(8);
+        let before = a.contents();
+        let e = a.puppet("Blink", &[]).unwrap_err();
+        assert!(e.to_string().contains('8'), "{e}");
+        assert_eq!(a.contents(), before);
+        Assets::new(7).puppet("Blink", &[]).unwrap();
+    }
+
+    #[test]
+    fn puppet_matches_parameter_names_exactly() {
+        let a = Assets::new(0);
+        a.puppet("Gesture", &[]).unwrap();
+        let before = a.contents();
+        let e = a.puppet("Gesture", &[]).unwrap_err();
+        assert!(format!("{e:#}").contains("already declared"), "{e:#}");
+        assert_eq!(a.contents(), before);
+        // Already in the expression parameters only.
+        let e = a.puppet("Other", &[]).unwrap_err();
+        assert!(format!("{e:#}").contains("already declared"), "{e:#}");
+        assert_eq!(a.contents(), before);
+    }
+
+    #[test]
+    fn puppet_quotes_names() {
+        let a = Assets::new(0);
+        let names = ["--menu-name", "Eyes: shut", "--layer-name", "@layer #1"];
+        a.puppet("Blink #1", &names).unwrap();
+        let docs = |p: &str| {
+            UnityFile::parse(&std::fs::read_to_string(p).unwrap())
+                .unwrap()
+                .documents
+        };
+        let fx = docs(&a.controller);
+        assert_eq!(
+            fx[0].body["m_AnimatorParameters"][1]["m_Name"].as_str(),
+            Some("Blink #1")
+        );
+        assert_eq!(
+            fx[0].body["m_AnimatorLayers"][0]["m_Name"].as_str(),
+            Some("@layer #1")
+        );
+        let params = docs(&a.parameters);
+        assert_eq!(
+            params[0].body["parameters"][1]["name"].as_str(),
+            Some("Blink #1")
+        );
+        let menu = docs(&a.menu);
+        let c = &menu[0].body["controls"][0];
+        assert_eq!(c["name"].as_str(), Some("Eyes: shut"));
+        assert_eq!(c["subParameters"][0]["name"].as_str(), Some("Blink #1"));
+        // And a retry recognises the quoted declaration.
+        assert!(a.puppet("Blink #1", &[]).is_err());
+    }
 }

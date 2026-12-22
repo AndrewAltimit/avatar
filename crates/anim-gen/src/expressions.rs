@@ -211,7 +211,7 @@ impl ExpressionParams {
             } else {
                 e.key("parameters");
                 for p in &self.parameters {
-                    e.line(&format!("- name: {}", p.name));
+                    e.item_str("name", &p.name);
                     e.indented(|e| {
                         e.kv_i64("valueType", p.value_type.raw());
                         e.kv_i64("saved", p.saved as i64);
@@ -350,14 +350,14 @@ impl ExpressionsMenu {
             } else {
                 e.key("controls");
                 for c in &self.controls {
-                    e.line(&format!("- name: {}", c.name));
+                    e.item_str("name", &c.name);
                     e.indented(|e| {
                         e.kv("icon", "{fileID: 0}");
                         e.kv_i64("type", c.control_type);
                         e.key("parameter");
                         e.indented(|e| {
                             match &c.parameter {
-                                Some(p) => e.kv("name", p),
+                                Some(p) => e.kv_str("name", p),
                                 None => e.kv("name", "''"),
                             };
                         });
@@ -368,7 +368,7 @@ impl ExpressionsMenu {
                         } else {
                             e.key("subParameters");
                             for p in &c.sub_parameters {
-                                e.line(&format!("- name: {p}"));
+                                e.item_str("name", p);
                             }
                         }
                         e.kv("labels", "[]");
@@ -393,7 +393,7 @@ fn emit_monobehaviour_head(e: &mut Emitter, name: &str, script: &ScriptRef) {
         e.kv("m_Enabled", "1");
         e.kv("m_EditorHideFlags", "0");
         e.kv("m_Script", &script.render());
-        e.kv("m_Name", name);
+        e.kv_str("m_Name", name);
         e.key("m_EditorClassIdentifier");
     });
 }
