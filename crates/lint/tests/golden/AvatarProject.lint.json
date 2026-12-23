@@ -8,7 +8,7 @@
       "code": "VRC012",
       "file": "Assets/Avatar/Parameters.asset",
       "hint": "Wire it to a menu or animator — or ignore if it's driven by OSC, contacts, or a build-time tool (Modular Avatar / VRCFury).",
-      "message": "Expression parameter 'FloatThing' is referenced by no menu control, animator condition, or blend tree anywhere in the project",
+      "message": "Expression parameter 'FloatThing' is referenced by no menu control or animator controller anywhere in the project",
       "severity": "Info"
     },
     {

@@ -300,7 +300,10 @@ fn tracking_builtins_are_known() {
             .map(|p| control(p, 102, p, "fileID: 0"))
             .concat(),
     );
-    assert!(lint(&[("Assets/M.asset", "", &m)]).is_empty());
+    // Known (so not VRC021), and read-only.
+    let found = lint(&[("Assets/M.asset", "", &m)]);
+    assert_eq!(found.len(), 3, "{found:?}");
+    assert!(found.iter().all(|d| d.code == "VRC024"));
 }
 
 #[test]
