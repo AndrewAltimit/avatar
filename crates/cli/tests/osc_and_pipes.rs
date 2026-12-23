@@ -5,6 +5,8 @@ use std::fs::File;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::net::UdpSocket;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 const AVATAR: &str = env!("CARGO_BIN_EXE_avatar");
@@ -103,9 +105,14 @@ fn osc_durations_may_exceed_what_the_clock_can_represent() {
             .spawn()
             .unwrap();
         // Keep sending until the first update is echoed; a crash closes stdout instead.
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&done);
         let sender = std::thread::spawn(move || {
             let s = UdpSocket::bind("127.0.0.1:0").unwrap();
             for _ in 0..100 {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let _ = s.send_to(b"/avatar/parameters/E\0\0\0\0,T\0\0", ("127.0.0.1", port));
                 std::thread::sleep(Duration::from_millis(50));
             }
@@ -114,6 +121,7 @@ fn osc_durations_may_exceed_what_the_clock_can_represent() {
             .lines()
             .map_while(Result::ok)
             .any(|line| line.contains("E = Bool(true)"));
+        done.store(true, Ordering::Relaxed);
         let _ = child.kill();
         child.wait().unwrap();
         sender.join().unwrap();
