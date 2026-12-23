@@ -1,6 +1,8 @@
 //! The wgpu offscreen pipeline. One uniform (camera + light), one merged vertex/index buffer, one
 //! draw per texture, 4× MSAA + depth, read back to RGBA8. Targets the wgpu 29 API.
 
+use std::sync::{Mutex, PoisonError};
+
 use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -205,15 +207,26 @@ pub(crate) fn upload_texture(
     tex.create_view(&Default::default())
 }
 
+/// The process's one offscreen wgpu instance. Dropping an instance unloads the graphics driver, and
+/// doing that on one thread while another loads or uses it can crash inside the driver.
+static INSTANCE: Mutex<Option<wgpu::Instance>> = Mutex::new(None);
+
+/// Run `f` with the shared instance. Callers on other threads wait their turn.
+pub(crate) fn with_instance<T>(f: impl FnOnce(&wgpu::Instance) -> T) -> T {
+    // A panic in an earlier render leaves the instance itself usable.
+    let mut slot = INSTANCE.lock().unwrap_or_else(PoisonError::into_inner);
+    f(slot.get_or_insert_with(wgpu::Instance::default))
+}
+
 /// Draw the scene once per camera, uploading it only once.
 pub async fn render(
+    instance: &wgpu::Instance,
     scene: &Scene,
     cameras: &[Camera],
     width: u32,
     height: u32,
     mut done: impl FnMut(usize, Vec<u8>) -> Result<()>,
 ) -> Result<()> {
-    let instance = wgpu::Instance::default();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,

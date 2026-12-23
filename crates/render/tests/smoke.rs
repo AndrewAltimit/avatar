@@ -209,6 +209,21 @@ fn textures_are_filtered_and_cutouts_antialiased() {
     assert!(edge.count() > 30, "partly covered edge pixels");
 }
 
+/// Each render used to load and unload the graphics driver on its own thread, which could crash it.
+#[test]
+fn renders_from_several_threads() {
+    let draw = || render(&scene_of(vec![inside_out_quad()], vec![]), 64, 64);
+    let Some(expected) = draw() else {
+        return;
+    };
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4).map(|_| s.spawn(draw)).collect();
+        for t in threads {
+            assert!(t.join().unwrap().as_ref() == Some(&expected));
+        }
+    });
+}
+
 #[test]
 fn an_oversized_picture_is_an_error() {
     let scene = scene_of(vec![inside_out_quad()], vec![]);

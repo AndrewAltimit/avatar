@@ -238,6 +238,8 @@ pub fn render_views(
 
 /// [`render_views`], handing each picture and its index to `done` as soon as it is drawn, so that a
 /// long series need not fit in memory. An error from `done` ends the series.
+///
+/// Renders on different threads take turns, so `done` must not start another one: it would deadlock.
 pub fn render_each(
     scene: &Scene,
     cameras: &[Camera],
@@ -246,7 +248,9 @@ pub fn render_each(
     done: impl FnMut(usize, Vec<u8>) -> Result<()>,
 ) -> Result<()> {
     let (width, height) = (width.max(1), height.max(1));
-    pollster::block_on(gpu::render(scene, cameras, width, height, done))
+    gpu::with_instance(|instance| {
+        pollster::block_on(gpu::render(instance, scene, cameras, width, height, done))
+    })
 }
 
 /// Decode one sRGB channel (`0..=1`) to linear light, the space [`RenderMesh::color`] is in.
