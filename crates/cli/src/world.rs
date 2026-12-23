@@ -13,7 +13,8 @@
 //!   is a prefab *default* and never appears in the scene, so we derive it from the FBX's unit scale.
 //! - **Directly-placed `MeshFilter`s** (class 33) keep using the **raw** mesh geometry at their
 //!   GameObject's transform — that is exactly what Unity does when a shared sub-mesh is assigned to a
-//!   plain GameObject (the source node's transform is *not* reapplied).
+//!   plain GameObject (the source node's transform is *not* reapplied). Only the mesh it names is
+//!   drawn, and nothing that is switched off.
 //! - **Materials.** Each renderer's `m_Materials` slots are resolved to their `.mat`'s base colour
 //!   (`_Color`) and base **texture** (`_MainTex` → asset → decoded pixels); meshes are split per
 //!   material slot so each slot draws with its own texture/tint. Prefab-instanced models have no
@@ -23,14 +24,14 @@
 //! `extra` transform (a Z-negate). Remaining fidelity gaps are documented in `docs/reference/render.md`
 //! (FBX pivots/pre-rotation, geometric transforms, per-platform import overrides).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use avatar_mesh::RawMesh;
 use avatar_render::RenderMesh;
 use avatar_unity_yaml::{UnityFile, Yaml, field_f64, field_i64, field_str, ref_fileid};
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
 use crate::texture::{SlotStyle, TextureSet, split_by_material};
 
@@ -43,6 +44,7 @@ struct Node {
     rot: Quat,
     scale: Vec3,
     father: i64,
+    game_object: i64,
 }
 
 /// Outcome counts for the caller to report.
@@ -178,24 +180,6 @@ fn up_axis_correction(up_axis: Option<i32>) -> Mat4 {
     }
 }
 
-/// One FBX node's local transform (`Lcl` Translation/Rotation/Scaling) as a matrix. Rotation is FBX
-/// Euler degrees; we assume the default `XYZ` rotation order (we don't read per-node `RotationOrder`,
-/// pre/post-rotation, or pivots — uncommon on static world props; see the module docs' fidelity note).
-fn fbx_local_matrix(t: &avatar_fbx::LocalTransform) -> Mat4 {
-    let tr = t.translation.unwrap_or([0.0; 3]);
-    let ro = t.rotation.unwrap_or([0.0; 3]);
-    let sc = t.scaling.unwrap_or([1.0; 3]);
-    let translation = Vec3::new(tr[0] as f32, tr[1] as f32, tr[2] as f32);
-    let rotation = Quat::from_euler(
-        EulerRot::XYZ,
-        (ro[0] as f32).to_radians(),
-        (ro[1] as f32).to_radians(),
-        (ro[2] as f32).to_radians(),
-    );
-    let scale = Vec3::new(sc[0] as f32, sc[1] as f32, sc[2] as f32);
-    Mat4::from_scale_rotation_translation(scale, rotation, translation)
-}
-
 /// FBX-internal world transform of a `Model` node: its local matrix composed up the `OO` parent
 /// chain of `Model`s. Memoized and cycle-guarded. Geometry-only roots (parent not a `Model`) stop.
 fn fbx_node_world(
@@ -210,7 +194,7 @@ fn fbx_node_world(
     let Some(obj) = scene.object(model_id) else {
         return Mat4::IDENTITY;
     };
-    let local = fbx_local_matrix(&obj.transform);
+    let local = avatar_pose::lcl_to_mat4(&obj.transform);
     let m = match scene.parent_of(model_id) {
         Some(p) if scene.object(p).is_some_and(|o| o.is_model()) => {
             fbx_node_world(scene, p, cache) * local
@@ -225,6 +209,10 @@ fn fbx_node_world(
 /// Unity space, i.e. with up-axis correction applied) and the FBX's import scale.
 struct FbxAsset {
     meshes: Vec<RawMesh>,
+    /// Parallel to `meshes`: the name Unity gives the mesh, that of its `Model` node.
+    names: Vec<String>,
+    /// Sub-asset fileID → mesh name, as far as the `.meta` lists them.
+    mesh_ids: HashMap<i64, String>,
     /// Parallel to `meshes`: the mesh's `node_world` (up-axis-corrected), used for prefab assembly.
     node_world: Vec<Mat4>,
     /// Unity's import scale for this file (`useFileScale`/`globalScale` × `UnitScaleFactor`/100).
@@ -259,11 +247,89 @@ fn load_fbx(path: &Path, meta_scale: (f32, bool)) -> Option<FbxAsset> {
         .iter()
         .map(|m| up * fbx_node_world(&scene, m.model_id, &mut node_cache))
         .collect();
+    let name = |m: &RawMesh| scene.object(m.model_id).map(|o| o.name.clone());
     Some(FbxAsset {
+        names: meshes.iter().map(|m| name(m).unwrap_or_default()).collect(),
+        mesh_ids: read_mesh_ids(path),
         meshes,
         node_world,
         import_scale,
     })
+}
+
+impl FbxAsset {
+    /// The meshes a `MeshFilter` on the GameObject `object` draws with `m_Mesh: {fileID: id}`: the
+    /// one the `.meta` lists under that id, else the one the object is named after, else all.
+    fn meshes_for(&self, id: i64, object: &str) -> Vec<&RawMesh> {
+        // Unity numbers the copies of an object: "Lamp (2)".
+        let original = object.split(" (").next().unwrap_or(object);
+        let listed = self.mesh_ids.get(&id).map(String::as_str);
+        for name in listed.into_iter().chain([object, original]) {
+            let named = self.meshes.iter().zip(&self.names);
+            let found: Vec<_> = named.filter(|(_, n)| *n == name).map(|(m, _)| m).collect();
+            if !found.is_empty() {
+                return found;
+            }
+        }
+        self.meshes.iter().collect()
+    }
+}
+
+/// Mesh fileID → mesh name from the FBX's `.meta` (`internalIDToNameTable`, before Unity 2019.3
+/// `fileIDToRecycleName`). Empty if the importer only keeps hashed ids.
+fn read_mesh_ids(fbx_path: &Path) -> HashMap<i64, String> {
+    let mut meta = fbx_path.as_os_str().to_owned();
+    meta.push(".meta");
+    std::fs::read_to_string(meta)
+        .map(|text| mesh_ids_from_meta(&text))
+        .unwrap_or_default()
+}
+
+fn mesh_ids_from_meta(text: &str) -> HashMap<i64, String> {
+    /// Unity's class id of a mesh; the old table's ids are `class * 100000 + n`.
+    const MESH: i64 = 43;
+    let Some(root) = avatar_unity_yaml::parse_meta(text) else {
+        return HashMap::new();
+    };
+    let importer = &root["ModelImporter"];
+    let mut ids = HashMap::new();
+    for entry in importer["internalIDToNameTable"]
+        .as_vec()
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(id), Some(name)) = (
+            entry["first"][MESH as usize].as_i64(),
+            field_str(entry, "second"),
+        ) {
+            ids.insert(id, name.to_string());
+        }
+    }
+    for (id, name) in importer["fileIDToRecycleName"]
+        .as_hash()
+        .into_iter()
+        .flatten()
+    {
+        if let (Some(id), Some(name)) = (id.as_i64(), name.as_str())
+            && id / 100_000 == MESH
+        {
+            ids.insert(id, name.to_string());
+        }
+    }
+    ids
+}
+
+/// Whether the GameObject of the transform `id` and all those above it are switched on.
+fn is_active(mut id: i64, nodes: &HashMap<i64, Node>, inactive: &HashSet<i64>) -> bool {
+    // No chain is longer than all the nodes, unless a malformed file has a cycle.
+    for _ in 0..nodes.len() {
+        let Some(node) = nodes.get(&id) else { break };
+        if inactive.contains(&node.game_object) {
+            return false;
+        }
+        id = node.father;
+    }
+    true
 }
 
 /// Read a model importer's `(globalScale, useFileScale)` from the FBX's `.meta`, defaulting to
@@ -395,7 +461,12 @@ pub(crate) fn resolve_scene_material(
         .as_deref()
         .and_then(|tg| guid_index.get(tg))
         .and_then(|p| tex.resolve_file(p));
-    let color = def.color.unwrap_or(if texture.is_some() {
+    // Unity stores the sRGB values its colour picker shows.
+    let linear = |[r, g, b, a]: [f32; 4]| {
+        let [r, g, b] = [r, g, b].map(avatar_render::srgb_to_linear);
+        [r, g, b, a]
+    };
+    let color = def.color.map(linear).unwrap_or(if texture.is_some() {
         WHITE
     } else {
         DEFAULT_COLOR
@@ -406,6 +477,9 @@ pub(crate) fn resolve_scene_material(
 
 /// Default mesh colour when no material resolves.
 const DEFAULT_COLOR: [f32; 4] = [0.72, 0.72, 0.74, 1.0];
+
+/// Unity turns a right-handed FBX into its left-handed space by negating X on import.
+const MIRROR_X: Vec3 = Vec3::new(-1.0, 1.0, 1.0);
 
 /// Parse a `.unity` scene (or a project dir) into placed render meshes. `extra` is prepended to
 /// every world transform (e.g. the Unity→renderer handedness flip, shared with a co-placed avatar).
@@ -421,12 +495,23 @@ pub fn load(path: &Path, extra: Mat4, tex: &mut TextureSet) -> Result<WorldLoad>
 
     let mut nodes: HashMap<i64, Node> = HashMap::new();
     let mut transform_of_go: HashMap<i64, i64> = HashMap::new();
-    let mut filters: Vec<(i64, String)> = Vec::new(); // (gameobject fileID, mesh guid)
+    let mut filters: Vec<(i64, String, i64)> = Vec::new(); // (gameobject fileID, mesh guid, mesh id)
+    let mut names: HashMap<i64, &str> = HashMap::new();
+    // GameObjects that are switched off, and those whose renderer is.
+    let mut inactive: HashSet<i64> = HashSet::new();
+    let mut hidden: HashSet<i64> = HashSet::new();
     let mut mats_by_go: HashMap<i64, Vec<String>> = HashMap::new(); // go → material guid per slot
     let mut prefabs: Vec<PrefabInstance> = Vec::new();
 
     for d in &uf.documents {
+        let is_off = |key| avatar_unity_yaml::field_bool(&d.body, key) == Some(false);
         match d.class_id {
+            1 => {
+                names.extend(d.name().map(|name| (d.file_id, name)));
+                if is_off("m_IsActive") {
+                    inactive.insert(d.file_id);
+                }
+            }
             4 => {
                 let father = ref_fileid(&d.body, "m_Father").unwrap_or(0);
                 let node = Node {
@@ -434,6 +519,7 @@ pub fn load(path: &Path, extra: Mat4, tex: &mut TextureSet) -> Result<WorldLoad>
                     rot: read_quat(&d.body["m_LocalRotation"]),
                     scale: read_vec3(&d.body["m_LocalScale"], 1.0),
                     father,
+                    game_object: ref_fileid(&d.body, "m_GameObject").unwrap_or(0),
                 };
                 nodes.insert(d.file_id, node);
                 if let Some(go) = ref_fileid(&d.body, "m_GameObject") {
@@ -445,10 +531,16 @@ pub fn load(path: &Path, extra: Mat4, tex: &mut TextureSet) -> Result<WorldLoad>
                     ref_fileid(&d.body, "m_GameObject"),
                     ref_guid(&d.body, "m_Mesh"),
                 ) {
-                    filters.push((go, guid));
+                    let id = ref_fileid(&d.body, "m_Mesh").unwrap_or(0);
+                    filters.push((go, guid, id));
                 }
             }
             23 => {
+                if let Some(go) =
+                    ref_fileid(&d.body, "m_GameObject").filter(|_| is_off("m_Enabled"))
+                {
+                    hidden.insert(go);
+                }
                 // All material slots of a MeshRenderer (slot order matters: it aligns with the
                 // mesh's per-triangle material index). A built-in/empty slot stores an empty guid.
                 if let Some(go) = ref_fileid(&d.body, "m_GameObject")
@@ -495,11 +587,14 @@ pub fn load(path: &Path, extra: Mat4, tex: &mut TextureSet) -> Result<WorldLoad>
 
     // 1) Directly-placed MeshFilters: raw geometry at the GameObject's transform (matches Unity's
     //    shared-mesh-on-plain-GameObject behaviour — the source node transform is not reapplied).
-    for (go, guid) in &filters {
+    for (go, guid, mesh_id) in &filters {
         let Some(&tfid) = transform_of_go.get(go) else {
             skipped_unresolved += 1;
             continue;
         };
+        if hidden.contains(go) || !is_active(tfid, &nodes, &inactive) {
+            continue;
+        }
         if !guid_index.contains_key(guid) {
             skipped_builtin += 1; // built-in mesh or asset outside the project
             continue;
@@ -519,9 +614,9 @@ pub fn load(path: &Path, extra: Mat4, tex: &mut TextureSet) -> Result<WorldLoad>
         let mats = mats_by_go.get(go);
         // Unity bakes the model import scale into the imported mesh's vertices, so a shared sub-mesh
         // assigned to a plain GameObject is already scaled. We apply it here to the raw FBX geometry.
-        let place = extra * world * Mat4::from_scale(Vec3::splat(asset.import_scale));
+        let place = extra * world * Mat4::from_scale(MIRROR_X * asset.import_scale);
         let mut any = false;
-        for m in &asset.meshes {
+        for m in asset.meshes_for(*mesh_id, names.get(go).copied().unwrap_or_default()) {
             if m.positions.is_empty() || m.indices.is_empty() {
                 continue;
             }
@@ -552,6 +647,11 @@ pub fn load(path: &Path, extra: Mat4, tex: &mut TextureSet) -> Result<WorldLoad>
         let Some(guid) = &p.source_guid else {
             continue;
         };
+        if let Some(parent) = p.transform_parent
+            && !is_active(parent, &nodes, &inactive)
+        {
+            continue;
+        }
         if !guid_index.contains_key(guid) {
             skipped_builtin += 1;
             continue;
@@ -585,7 +685,7 @@ pub fn load(path: &Path, extra: Mat4, tex: &mut TextureSet) -> Result<WorldLoad>
             .unwrap_or(Mat4::IDENTITY);
         // Instance root: the model-prefab root carries the import scale as its default scale.
         let root_local = Mat4::from_scale_rotation_translation(
-            Vec3::splat(asset.import_scale),
+            MIRROR_X * asset.import_scale,
             p.root_rot,
             p.root_pos,
         );
@@ -733,44 +833,9 @@ impl PrefabInstance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use avatar_fbx::LocalTransform;
 
     fn approx(a: Vec3, b: Vec3) -> bool {
         (a - b).length() < 1e-4
-    }
-
-    #[test]
-    fn fbx_local_matrix_identity() {
-        let m = fbx_local_matrix(&LocalTransform::default());
-        assert_eq!(m, Mat4::IDENTITY);
-    }
-
-    #[test]
-    fn fbx_local_matrix_neg90_x_maps_y_to_neg_z() {
-        // The Blender→FBX axis-conversion rotation: −90° about X sends +Y to −Z.
-        let t = LocalTransform {
-            translation: Some([0.0, 0.0, 0.0]),
-            rotation: Some([-90.0, 0.0, 0.0]),
-            scaling: Some([1.0, 1.0, 1.0]),
-        };
-        let m = fbx_local_matrix(&t);
-        let mapped = m.transform_vector3(Vec3::Y);
-        assert!(approx(mapped, -Vec3::Z), "expected +Y→−Z, got {mapped:?}");
-    }
-
-    #[test]
-    fn fbx_local_matrix_applies_scale_then_translation() {
-        let t = LocalTransform {
-            translation: Some([10.0, 0.0, 0.0]),
-            rotation: None,
-            scaling: Some([2.0, 2.0, 2.0]),
-        };
-        let m = fbx_local_matrix(&t);
-        // A unit point scales by 2 then shifts by +10 → 12.
-        assert!(approx(
-            m.transform_point3(Vec3::new(1.0, 0.0, 0.0)),
-            Vec3::new(12.0, 0.0, 0.0)
-        ));
     }
 
     /// Parse the `PrefabInstance` body out of a synthetic 1001 document.
@@ -833,6 +898,16 @@ PrefabInstance:
         assert_eq!(p.transform_parent, None); // fileID 0 → no parent
         assert_eq!(p.root_rot, Quat::IDENTITY);
         assert!(approx(p.root_pos, Vec3::ZERO));
+    }
+
+    #[test]
+    fn mesh_ids_come_from_either_table() {
+        let new = "fileFormatVersion: 2\nModelImporter:\n  internalIDToNameTable:\n  - first:\n      43: 4300002\n    second: Lamp\n  - first:\n      74: 7400000\n    second: Take\n";
+        let old = "fileFormatVersion: 2\nModelImporter:\n  fileIDToRecycleName:\n    100000: Lamp\n    4300002: Lamp\n";
+        for text in [new, old] {
+            let ids = mesh_ids_from_meta(text);
+            assert_eq!(ids, HashMap::from([(4300002, "Lamp".to_string())]));
+        }
     }
 
     #[test]

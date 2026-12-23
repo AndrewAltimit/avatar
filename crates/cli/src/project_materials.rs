@@ -153,11 +153,12 @@ mod tests {
         let mut tex = TextureSet::new();
         let mut red = |mesh, slot, material| {
             let style = materials.style(mesh, slot, material, &mut tex);
-            style.map(|s| s.color[0])
+            style.map(|s| (s.color[0] * 1000.0).round() as i32)
         };
-        assert_eq!(red("Body", 0, "Hair"), Some(0.25));
-        assert_eq!(red("Body", 1, "Hair"), Some(0.5), "an empty slot");
-        assert_eq!(red("Tail", 0, "Hair"), Some(0.5), "no such renderer");
+        // 0.25 and 0.5 sRGB, in linear thousandths.
+        assert_eq!(red("Body", 0, "Hair"), Some(51));
+        assert_eq!(red("Body", 1, "Hair"), Some(214), "an empty slot");
+        assert_eq!(red("Tail", 0, "Hair"), Some(214), "no such renderer");
         assert_eq!(red("Tail", 0, "Fur"), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
