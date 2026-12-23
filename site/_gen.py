@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import re
 import sys
+from html import unescape
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -31,6 +32,11 @@ REPO_ROOT = ROOT.parent
 REPO_BLOB = "https://github.com/AndrewAltimit/avatar/blob/main"
 
 SITE_TITLE = "avatar tools"
+
+FONTS = (
+    "https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700"
+    "&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap"
+)
 
 
 def _committed_md_index() -> tuple[set[str], dict[str, str]]:
@@ -94,6 +100,25 @@ def wrap_tables(body: str) -> str:
 
 
 _RULE_ROW_RE = re.compile(r"<tr>(?=<td><code>(VRC\d{3})</code></td>)")
+_RULE_ENTRY_RE = re.compile(r'<tr id="(vrc\d{3})">(.*?)</tr>', re.S)
+
+
+def rule_entries(out_path: str, title: str, body: str) -> list[dict]:
+    """One search entry per anchored lint-rule row, so a code from a report can be looked up."""
+    entries = []
+    for m in _RULE_ENTRY_RE.finditer(body):
+        cells = [
+            re.sub(r"\s+", " ", unescape(re.sub(r"<[^>]+>", "", c))).strip()
+            for c in re.findall(r"<td[^>]*>(.*?)</td>", m.group(2), re.S)
+        ]
+        entries.append({
+            "href": out_path,
+            "anchor": m.group(1),
+            "title": f"{cells[0]} ({cells[1]})",
+            "section": title,
+            "snippet": cells[2][:200],
+        })
+    return entries
 
 
 def anchor_rule_rows(body: str) -> str:
@@ -108,6 +133,14 @@ def anchor_rule_rows(body: str) -> str:
         return f'<tr id="{rule}">'
 
     return _RULE_ROW_RE.sub(repl, body)
+
+
+_FLAG_CODE_RE = re.compile(r"<code>(--?[a-z][\w-]{0,24})</code>")
+
+
+def keep_flags_whole(body: str) -> str:
+    """Mark short CLI flags so a line never breaks between `--` and the name."""
+    return _FLAG_CODE_RE.sub(r'<code class="flag">\1</code>', body)
 
 
 _MD_CODE_RE = re.compile(r"<code>([^<>]+?\.md)</code>")
@@ -147,11 +180,11 @@ WIDE_PAGES: set[str] = {
 
 
 def asset_version() -> str:
-    """Short content hash of every js/css asset, appended as `?v=` so browsers never serve a stale
+    """Short content hash of every js/css/wasm asset, appended as `?v=` so browsers never serve a stale
     module after a deploy (or a local rebuild — `http.server` sends no cache headers)."""
     import hashlib
     h = hashlib.sha1()
-    for sub in ("js", "css"):
+    for sub in ("js", "css", "wasm"):
         for f in sorted((ROOT / sub).glob("*")):
             if f.is_file():
                 h.update(f.name.encode())
@@ -163,8 +196,8 @@ ASSET_V = None
 
 
 def versioned(extra_head: str) -> str:
-    """Append `?v=` to the local css/js references inside a page's HEAD block."""
-    return re.sub(r'((?:href|src)="(?:\.\./)*(?:css|js)/[^"?]+)"', rf'\1?v={ASSET_V}"', extra_head)
+    """Append `?v=` to the local css/js/wasm references inside a page's HEAD block."""
+    return re.sub(r'((?:href|src)="(?:\.\./)*(?:css|js|wasm)/[^"?]+)"', rf'\1?v={ASSET_V}"', extra_head)
 
 
 def html_template(title: str, depth: int, active_key: str, body: str, extra_head: str = "") -> str:
@@ -185,6 +218,9 @@ def html_template(title: str, depth: int, active_key: str, body: str, extra_head
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{title} - {SITE_TITLE}</title>
   <link rel="icon" href="{favicon}" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="{FONTS}">
   <link rel="stylesheet" href="{css}">
   {extra_head}
 </head>
@@ -383,6 +419,7 @@ def main() -> int:
         body = autolink_md_refs(body, md_paths, md_by_basename)
         body = wrap_tables(body)
         body = anchor_rule_rows(body)
+        body = keep_flags_whole(body)
 
         html = html_template(title, depth, active, body, extra_head)
         out = ROOT / out_path
@@ -395,6 +432,7 @@ def main() -> int:
         search_index.extend(
             build_search_entries(out_path, title, body, section_label_for(out_path))
         )
+        search_index.extend(rule_entries(out_path, title, body))
 
     (ROOT / "search-index.json").write_text(
         json.dumps(search_index, ensure_ascii=False, separators=(",", ":")),

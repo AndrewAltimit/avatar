@@ -291,7 +291,10 @@ export function createViewer(container, opts = {}) {
   }
 
   function syncToolbar() {
-    for (const m of MODES) buttons['mode:' + m]?.classList.toggle('is-active', state.mode === m);
+    for (const m of MODES) {
+      buttons['mode:' + m]?.classList.toggle('is-active', state.mode === m);
+      buttons['mode:' + m]?.setAttribute('aria-pressed', String(state.mode === m));
+    }
     for (const o of OVERLAYS) {
       const b = buttons['ov:' + o];
       if (!b) continue;
@@ -320,6 +323,9 @@ export function createViewer(container, opts = {}) {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.domElement.className = 'av-canvas';
+    renderer.domElement.tabIndex = 0;
+    renderer.domElement.setAttribute('role', 'application');
+    renderer.domElement.setAttribute('aria-label', '3D view of the avatar. Arrow keys rotate, plus and minus zoom, 0 resets.');
     dom.stage.append(renderer.domElement);
 
     scene = new THREE.Scene();
@@ -360,7 +366,9 @@ export function createViewer(container, opts = {}) {
     renderer.domElement.addEventListener('pointermove', onPointerMove);
     renderer.domElement.addEventListener('pointerleave', () => setHover(null));
     renderer.domElement.addEventListener('click', onClick);
+    renderer.domElement.addEventListener('keydown', onKey);
     document.addEventListener('visibilitychange', onVisibility);
+    inViewObs.observe(container);
 
     showMessage('Drop an FBX to preview it here.');
     updateStats();
@@ -368,6 +376,12 @@ export function createViewer(container, opts = {}) {
     if (opts.onReady) opts.onReady();
   })();
   ready.catch(() => {});
+
+  // The canvas background is a CSS token read once, so re-read it when the theme flips.
+  const themeObs = new MutationObserver(applyTheme);
+  themeObs.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  const lightScheme = window.matchMedia('(prefers-color-scheme: light)');
+  lightScheme.addEventListener('change', applyTheme);
 
   function applyTheme() {
     if (!scene) return;
@@ -382,8 +396,25 @@ export function createViewer(container, opts = {}) {
     camera.updateProjectionMatrix();
   }
 
+  // Draw only while someone can see it: not in a background tab, nor scrolled out of view.
+  let inView = true;
+  const inViewObs = new IntersectionObserver(entries => { inView = entries[entries.length - 1].isIntersecting; onVisibility(); });
   function onVisibility() {
-    if (document.hidden) stopLoop(); else startLoop();
+    if (document.hidden || !inView) stopLoop(); else startLoop();
+  }
+
+  function onKey(e) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const turn = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+    const zoom = { '+': 0.9, '=': 0.9, '-': 1 / 0.9 }[e.key];
+    if (!turn && !zoom && e.key !== '0') return;
+    e.preventDefault();
+    if (e.key === '0') { frameCamera(); return; }
+    const s = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    if (turn) { s.theta += turn[0] * 0.12; s.phi += turn[1] * 0.12; s.makeSafe(); }
+    if (zoom) s.radius = Math.min(controls.maxDistance, Math.max(controls.minDistance, s.radius * zoom));
+    camera.position.setFromSpherical(s).add(controls.target);
+    controls.update();
   }
 
   function startLoop() {
@@ -1216,6 +1247,9 @@ export function createViewer(container, opts = {}) {
       freeWorld();
       document.removeEventListener('visibilitychange', onVisibility);
       if (resizeObs) resizeObs.disconnect();
+      inViewObs.disconnect();
+      themeObs.disconnect();
+      lightScheme.removeEventListener('change', applyTheme);
       if (controls) controls.dispose();
       if (sharedMats) for (const m of Object.values(sharedMats)) m.dispose();
       if (checker) checker.dispose();
