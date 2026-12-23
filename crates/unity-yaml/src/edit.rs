@@ -556,7 +556,10 @@ impl EditableUnityFile {
                     && let Some(elem) = loc.elems.get(*i)
                 {
                     let text = self.text[elem.clone()].trim_start();
-                    let inner = text.strip_prefix('-').unwrap_or(text).trim_start_matches(' ');
+                    let inner = text
+                        .strip_prefix('-')
+                        .unwrap_or(text)
+                        .trim_start_matches(' ');
                     let kind = if inner == "-" || inner.starts_with("- ") {
                         ValueKind::Sequence
                     } else {
@@ -852,7 +855,12 @@ impl EditableUnityFile {
             Some(d) if lo < hi => d.body.end.max(range.end),
             _ => range.end,
         };
-        let edited = [&self.text[start..range.start], &with, &self.text[range.end..end]].concat();
+        let edited = [
+            &self.text[start..range.start],
+            &with,
+            &self.text[range.end..end],
+        ]
+        .concat();
         UnityFile::parse(&edited)?;
         let mut docs = Self::compute_docs(&edited);
         for d in &mut docs {
