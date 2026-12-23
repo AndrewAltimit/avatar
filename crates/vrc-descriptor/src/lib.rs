@@ -18,7 +18,7 @@ use serde::Serialize;
 mod avatars;
 pub mod dynamics;
 
-pub use avatars::{AvatarScope, avatars_in};
+pub use avatars::{AvatarScope, avatars_in, editor_only_documents};
 
 /// Total sync memory available to an avatar's synced expression parameters, in bits.
 pub const SYNC_BUDGET_BITS: u32 = 256;

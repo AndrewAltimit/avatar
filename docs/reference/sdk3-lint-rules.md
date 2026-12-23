@@ -20,7 +20,7 @@ Descriptor, `VRC04x` animator controllers + animation clips, `VRC05x` PhysBones 
 | `VRC022` | warn | A menu control drives nothing — no `parameter`, no `subParameters`, and no sub-menu | [menus](https://creators.vrchat.com/avatars/expression-menu-and-controls/) |
 | `VRC023` | warn | A sub-menu control (`type: 103`) whose `subMenu` is unassigned, or points at a guid not in the project — selecting it opens nothing | [menus](https://creators.vrchat.com/avatars/expression-menu-and-controls/) |
 | `VRC024` | warn | A menu control sets one of VRChat's built-in parameters (`AFK`, `GestureLeft`, …). Those are read-only, so the control does nothing | [built-in parameters](https://creators.vrchat.com/avatars/animator-parameters/#built-in-parameters) |
-| `VRC025` | error | A puppet control (two-axis, four-axis, radial) moves a parameter that every Expression Parameters asset declaring it makes a Bool. Puppets take Floats, and the SDK's builder refuses to upload with a Bool. The control's own `parameter`, set while the puppet is open, may be one | [control types](https://creators.vrchat.com/avatars/expression-menu-and-controls/#types-of-controls) |
+| `VRC025` | error | A puppet control (two-axis, four-axis, radial) moves a parameter that is a Bool on an avatar using the menu. Puppets take Floats, and the SDK's builder refuses to upload with a Bool. The control's own `parameter`, set while the puppet is open, may be one | [control types](https://creators.vrchat.com/avatars/expression-menu-and-controls/#types-of-controls) |
 | `VRC030` | warn | Descriptor uses custom expressions but its **Expression Parameters** reference is unassigned, points at a missing asset (guid not in the project), or resolves to something that isn't an Expression Parameters asset | — |
 | `VRC031` | warn | Same as `VRC030`, for the descriptor's **Expression Menu** reference | — |
 | `VRC032` | warn | A custom (non-default) playable layer references an animator controller whose guid is not present in the project | [playable layers](https://creators.vrchat.com/avatars/playable-layers/) |
@@ -71,7 +71,7 @@ Descriptor, `VRC04x` animator controllers + animation clips, `VRC05x` PhysBones 
 | `--allow VRC044` | Drop this rule's findings. |
 | `--allow VRC044=Assets/ShopHat` | Drop them for one project-relative file or folder, e.g. an asset you bought and won't edit. |
 
-`--deny` and `--allow` can be repeated or take a comma-separated list. A code that doesn't exist is an
+Both `--deny` and `--allow` can be repeated. A code that doesn't exist is an
 error, so a typo can't silently disable a check. The text report ends with how many findings were
 allowed. `VRC063` (unreadable file) is worth denying in CI, since it means part of the project was
 not checked.

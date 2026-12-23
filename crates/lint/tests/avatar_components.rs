@@ -298,7 +298,24 @@ fn builtin_parameters_are_read_only() {
     assert_eq!(codes(menu("Flag", "", 102)), [] as [&str; 0]);
     // A radial puppet may set a Bool while it is open, but can't sweep one.
     assert_eq!(codes(menu("Flag", "Dial", 203)), [] as [&str; 0]);
-    assert_eq!(codes(menu("", "Flag", 203)), ["VRC025"]);
+    // Nothing says these parameters and this menu are used together.
+    assert_eq!(codes(menu("", "Flag", 203)), [] as [&str; 0]);
+    let user = avatar("").replace(
+        "  ViewPosition:",
+        &format!(
+            "  customExpressions: 1\n  expressionsMenu: {{fileID: 11400000, guid: {OTHER}, type: 2}}\n  \
+             expressionParameters: {{fileID: 11400000, guid: {FX}, type: 2}}\n  ViewPosition:"
+        ),
+    );
+    let puppet = |sub: &str| {
+        let all = lint(&[
+            ("Assets/M.asset", OTHER, &menu("", sub, 203)),
+            ("Assets/P.asset", FX, params),
+            ("Assets/A.prefab", "dddddddddddddddddddddddddddddddd", &user),
+        ]);
+        all.iter().filter(|d| d.code == "VRC025").count()
+    };
+    assert_eq!((puppet("Flag"), puppet("Dial")), (1, 0));
 }
 
 #[test]

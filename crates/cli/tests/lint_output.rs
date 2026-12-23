@@ -132,10 +132,12 @@ fn allow_and_deny_decide_the_exit_code() {
     assert_eq!(code(&["--allow", "VRC020"]), Some(0));
     assert_eq!(code(&["--allow", "VRC020=Assets/Avatar"]), Some(0));
     assert_eq!(code(&["--allow", "VRC020=Assets/Other"]), Some(1));
+    assert_eq!(code(&["--allow", "VRC020=Assets/Hair, long"]), Some(1));
     assert_eq!(code(&["--allow", "VRC020", "--deny", "VRC011"]), Some(1));
     assert_eq!(code(&["--allow", "VRC020", "--deny-warnings"]), Some(1));
 
-    let (_, report, _) = lint_in_corpus(&["SampleProject", "--allow", "VRC020,VRC011"]);
+    let (_, report, _) =
+        lint_in_corpus(&["SampleProject", "--allow", "VRC020", "--allow", "VRC011"]);
     assert!(!report.contains("VRC011") && report.contains("finding(s) allowed"));
 
     let (status, _, error) = lint_in_corpus(&["SampleProject", "--allow", "VRC999"]);

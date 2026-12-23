@@ -211,7 +211,8 @@ pub async fn render(
     cameras: &[Camera],
     width: u32,
     height: u32,
-) -> Result<Vec<Vec<u8>>> {
+    mut done: impl FnMut(usize, Vec<u8>) -> Result<()>,
+) -> Result<()> {
     let instance = wgpu::Instance::default();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
@@ -392,8 +393,7 @@ pub async fn render(
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut images = Vec::with_capacity(cameras.len());
-    for camera in cameras {
+    for (i, camera) in cameras.iter().enumerate() {
         let globals = Globals::new(camera, &scene.light, width as f32 / height as f32);
         queue.write_buffer(&ubuf, 0, bytemuck::bytes_of(&globals));
         let mut encoder =
@@ -485,9 +485,9 @@ pub async fn render(
         }
         drop(data);
         readback.unmap();
-        images.push(rgba);
+        done(i, rgba)?;
     }
-    Ok(images)
+    Ok(())
 }
 
 /// The one draw pipeline, for the offscreen and the window target alike.

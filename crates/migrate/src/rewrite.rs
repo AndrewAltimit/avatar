@@ -350,13 +350,14 @@ pub fn derive_file_id(seed: &str) -> i64 {
 /// Apply the difference between two rendered component bodies to `original`: the top-level fields
 /// that differ between `before` and `after` take their text from `after`, everything else keeps the
 /// text it has. A typed spec models only part of what Unity stores (not `m_Enabled`, a curve's
-/// tangents, or a newer SDK's fields), so writing it out whole would reset the rest.
-pub fn merge_body(original: &str, before: &str, after: &str) -> String {
+/// tangents, or a newer SDK's fields), so writing it out whole would reset the rest. Fields in
+/// `always` are taken from `after` even if they don't differ.
+pub fn merge_body(original: &str, before: &str, after: &str, always: &[&str]) -> String {
     let original = original.replace("\r\n", "\n");
     let before: HashMap<&str, &str> = fields(before).into_iter().collect();
     let mut changed: Vec<(&str, &str)> = fields(after)
         .into_iter()
-        .filter(|(key, text)| before.get(key) != Some(text))
+        .filter(|(key, text)| always.contains(key) || before.get(key) != Some(text))
         .collect();
     let mut out = String::new();
     for (key, text) in fields(&original) {

@@ -97,11 +97,20 @@ export function compareProjects(before, after) {
       return !n;
     });
   };
-  const old = new Map(before.avatars.map(a => [a.source, a]));
+  // Avatars can share a label, so the second of a name goes with the second on the other side.
+  const numbered = list => {
+    const seen = new Map();
+    return list.map(a => {
+      const n = seen.get(a.source) || 0;
+      seen.set(a.source, n + 1);
+      return [`${n}\n${a.source}`, a];
+    });
+  };
+  const old = new Map(numbered(before.avatars));
   // One avatar on each side is the same avatar even if its file was renamed.
   const single = before.avatars.length === 1 && after.avatars.length === 1 ? before.avatars[0] : null;
-  const avatars = after.avatars.map(a => {
-    const was = old.get(a.source) || single;
+  const avatars = numbered(after.avatars).map(([id, a]) => {
+    const was = old.get(id) || single;
     if (!was) return { source: a.source, added: true, metrics: [] };
     const metrics = a.stats.flatMap(m => {
       const w = was.stats.find(x => x.name === m.name);
@@ -111,12 +120,12 @@ export function compareProjects(before, after) {
     });
     return { source: a.source, before: was, after: a, metrics };
   });
-  const now = new Set(after.avatars.map(a => a.source));
+  const now = new Set(numbered(after.avatars).map(([id]) => id));
   return {
     fixed: minus(before.lint.diagnostics, after.lint.diagnostics),
     added: minus(after.lint.diagnostics, before.lint.diagnostics),
     avatars,
-    removedAvatars: single ? [] : before.avatars.filter(a => !now.has(a.source)).map(a => a.source),
+    removedAvatars: single ? [] : numbered(before.avatars).filter(([id]) => !now.has(id)).map(([, a]) => a.source),
   };
 }
 

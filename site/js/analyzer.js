@@ -1283,6 +1283,7 @@ async function boot() {
     if (ctx.morphs) { ctx.morphs.dispose(); ctx.morphs = null; }
     if (ctx.viewer) { try { ctx.viewer.dispose(); } catch (e) { /* ignore */ } ctx.viewer = null; }
     if (ctx.sceneView) { try { ctx.sceneView.free(); } catch (e) { /* ignore */ } ctx.sceneView = null; }
+    ctx.report = null; ctx.fileName = null; ctx.fileSize = null; ctx.fileTime = null;
     ctx.manifest = null; ctx._idToIndex = null; ctx.rowById = new Map(); ctx.tabs = null; selectedId = null;
     viewerEl.replaceChildren(); viewerEl.hidden = true;
     results.replaceChildren();
@@ -1290,7 +1291,7 @@ async function boot() {
 
   // Counts loads, so that one overtaken by a newer one stops before creating a second viewer.
   let latest = 0;
-  async function handle(bytes, name, size) {
+  async function handle(bytes, name, size, time = null) {
     const mine = ++latest;
     reset();
     status.textContent = `Analyzing ${name} (${fmtBytes(size)})…`;
@@ -1308,7 +1309,7 @@ async function boot() {
         h('p', {}, 'Only binary FBX 7.x is supported — ASCII FBX must be re-exported as binary.')));
       return;
     }
-    ctx.report = report; ctx.fileName = name; ctx.fileSize = size;
+    ctx.report = report; ctx.fileName = name; ctx.fileSize = size; ctx.fileTime = time;
     $('an-file-name').textContent = name;
     $('an-file-meta').textContent = `${fmtBytes(size)} · FBX ${report.fbx.version}`;
     filebar.hidden = false;
@@ -1357,7 +1358,7 @@ async function boot() {
   const handleFile = async file => {
     const mine = ++latest;
     const bytes = new Uint8Array(await file.arrayBuffer());
-    if (mine === latest) await handle(bytes, file.name, file.size);
+    if (mine === latest) await handle(bytes, file.name, file.size, file.lastModified);
   };
 
   // The texture tab's badge + the status line reflect what the viewer resolved.
@@ -1401,7 +1402,7 @@ async function boot() {
     await new Promise(r => setTimeout(r, 0));
     // Dropping the project folder the loaded avatar sits in shouldn't re-analyze it (nor swap it
     // for some other .fbx in the tree — SDK samples, props); with several new ones, take the biggest.
-    if (ctx.report && fbx.some(x => x.file.name === ctx.fileName && x.file.size === ctx.fileSize)) fbx = [];
+    if (ctx.report && fbx.some(x => x.file.name === ctx.fileName && x.file.size === ctx.fileSize && x.file.lastModified === ctx.fileTime)) fbx = [];
     fbx.sort((a, b) => b.file.size - a.file.size);
     const added = await ctx.library.addAll(list);
     if (fbx.length) {

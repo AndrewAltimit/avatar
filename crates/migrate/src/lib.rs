@@ -346,7 +346,10 @@ pub fn migrate(opts: &MigrateOptions) -> Result<MigrationReport> {
         .with_context(|| format!("reading {}", prefab_path.display()))?;
     let mut rw = PrefabRewriter::new(&prefab_text)?;
     let scene = rw.scene().clone();
-    let sdk2 = Sdk2Avatar::read(&scene)?;
+    let mut sdk2 = Sdk2Avatar::read(&scene)?;
+    if let Some(d) = &mut sdk2.descriptor {
+        d.read_exact_names(&prefab_text)?;
+    }
     let mut warnings = early_warnings;
     let mut next_steps = Vec::new();
     let mut converted = Vec::new();

@@ -34,7 +34,7 @@ pub struct LintArgs {
     #[arg(long)]
     deny_warnings: bool,
     /// Drop a rule's findings, everywhere or under one project-relative file or folder. Repeatable.
-    #[arg(long, value_name = "CODE[=PATH]", value_delimiter = ',')]
+    #[arg(long, value_name = "CODE[=PATH]")]
     allow: Vec<String>,
     /// Report a rule's findings as errors, whatever their usual severity. Repeatable.
     #[arg(long, value_name = "CODE", value_delimiter = ',')]

@@ -202,19 +202,35 @@ impl ParamClient {
     }
 }
 
-/// Most bundles accepted in one datagram.
-const MAX_BUNDLES: usize = 64;
+/// Most bundles, and deepest nested array, accepted in one datagram.
+const MAX_NESTING: usize = 64;
 
 /// Decode one datagram; `None` if it is malformed.
 fn decode(datagram: &[u8]) -> Option<OscPacket> {
-    // rosc recurses into nested bundles without a limit, and a datagram has room for enough of them
-    // to overflow the stack. The count of bundle tags bounds the depth.
+    // rosc handles nested bundles and arrays recursively without a limit, and a datagram has room for
+    // enough of them to overflow the stack. The count of bundle tags bounds the depth of bundles.
     let tags = datagram.windows(7).filter(|w| w == b"#bundle");
-    if tags.count() > MAX_BUNDLES {
+    if tags.count() > MAX_NESTING || array_depth(datagram) > MAX_NESTING {
         return None;
     }
     let (_, packet) = rosc::decoder::decode_udp(datagram).ok()?;
     Some(packet)
+}
+
+/// The deepest `[` nesting in any run of bytes without a NUL. Type tags are such a run, so no array
+/// in the datagram is nested deeper than this.
+fn array_depth(datagram: &[u8]) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0);
+    for byte in datagram {
+        match byte {
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            0 => depth = 0,
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+    }
+    deepest
 }
 
 /// Every address `target` names; never empty.
@@ -249,6 +265,20 @@ pub fn collect_params(packet: &OscPacket, out: &mut Vec<ParamMessage>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deeply_nested_arrays_are_refused() {
+        let datagram = |depth: usize| {
+            let mut d = b"/a\0\0,".to_vec();
+            d.extend(vec![b'['; depth]);
+            d.extend(vec![b']'; depth]);
+            d.push(0);
+            d.resize(d.len().next_multiple_of(4), 0);
+            d
+        };
+        assert!(decode(&datagram(3)).is_some());
+        assert!(decode(&datagram(20_000)).is_none());
+    }
     use rosc::{OscBundle, OscTime, OscType};
 
     #[test]

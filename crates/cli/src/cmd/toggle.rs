@@ -7,12 +7,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use avatar_anim_gen::{
-    ToggleHost, ToggleSpec, ToggleTarget, generate_toggle, graft_toggle, validate_bundle_name,
+    MenuControlSpec, ToggleHost, ToggleSpec, ToggleTarget, generate_toggle, graft_menu_control,
+    graft_toggle, validate_bundle_name,
 };
 use clap::Args;
 use serde_json::json;
 
-use crate::cmd::{WriteGuard, write_files_guarded};
+use crate::cmd::{WriteGuard, same_file, write_files_guarded};
 
 #[derive(Args, Debug)]
 pub struct ToggleArgs {
@@ -180,12 +181,17 @@ fn graft(args: &ToggleArgs, spec: &ToggleSpec, controller: &Path) -> Result<()> 
             let name = controller.file_name().unwrap_or_default();
             name.to_string_lossy().into_owned()
         });
-    let result = graft_toggle(
+    // Both assets can be in one file; then the menu is added to the text the parameter went into.
+    let shared = match (&args.parameters, &args.menu) {
+        (Some(parameters), Some(menu)) => same_file(parameters, menu),
+        _ => false,
+    };
+    let mut result = graft_toggle(
         spec,
         ToggleHost {
             controller: &fx,
             parameters: parameters.as_deref(),
-            menu: menu.as_deref(),
+            menu: menu.as_deref().filter(|_| !shared),
         },
         match args.write_defaults {
             WriteDefaults::Auto => None,
@@ -194,6 +200,10 @@ fn graft(args: &ToggleArgs, spec: &ToggleSpec, controller: &Path) -> Result<()> 
         },
         &scope,
     )?;
+    if shared && let Some(text) = &result.parameters {
+        let control = MenuControlSpec::toggle(&spec.menu_label, &spec.parameter);
+        result.parameters = Some(graft_menu_control(text, &control).context("the menu")?);
+    }
 
     let dir = match &args.output {
         Some(dir) => dir.as_path(),
@@ -400,6 +410,52 @@ mod tests {
         a.graft("Scarf", &["--force", "--default-on"]).unwrap();
         assert_eq!(a.findings(), before);
         assert_eq!(a.state().len(), 6 + 8);
+    }
+
+    #[test]
+    fn parameters_and_menu_can_share_a_file() {
+        let mut a = Avatar::new();
+        let params = std::fs::read_to_string(&a.files[1]).unwrap();
+        let menu = std::fs::read_to_string(&a.files[2]).unwrap();
+        let menu = &menu[menu.find("--- ").unwrap()..];
+        let both = params + &menu.replace("&11400000", "&-5");
+        a.files[1] = a.dir.file("Assets/Both.asset", &both);
+        a.files[2] = a.files[1].replace("Both.asset", "./Both.asset");
+        a.graft("Hat", &["--force"]).unwrap();
+        let text = std::fs::read_to_string(&a.files[1]).unwrap();
+        let (params, menu) = text.split_at(text.find("&-5").unwrap());
+        assert!(params.contains("name: Hat\n") && menu.contains("name: Hat\n"));
+        // A puppet takes the same route.
+        let clip = "abcdefabcdefabcdefabcdefabcdefab";
+        let (rest, full) = (format!("{clip}@0"), format!("{clip}@1"));
+        let [fx, params, menu] = &a.files;
+        let args = [
+            "anim-gen",
+            "puppet",
+            "--param",
+            "Tail",
+            "--clip",
+            &rest,
+            "--clip",
+            &full,
+            "--force",
+            "--controller",
+            fx,
+            "--parameters",
+            params,
+            "--menu",
+            menu,
+        ];
+        let Command::AnimGen(crate::cmd::anim_gen::AnimGenCommand::Puppet(p)) = parse(&args) else {
+            unreachable!()
+        };
+        crate::cmd::anim_gen::puppet(&p).unwrap();
+        let text = std::fs::read_to_string(&a.files[1]).unwrap();
+        let (params, menu) = text.split_at(text.find("&-5").unwrap());
+        for name in ["Hat", "Tail"] {
+            let name = format!("name: {name}\n");
+            assert!(params.contains(&name) && menu.contains(&name), "{name}");
+        }
     }
 
     #[test]

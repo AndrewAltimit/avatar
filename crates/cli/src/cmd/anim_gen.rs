@@ -12,7 +12,7 @@ use avatar_anim_gen::{
 use clap::{Args, Subcommand};
 use serde_json::json;
 
-use crate::cmd::{WriteGuard, finite, write_files_guarded, write_out_guarded};
+use crate::cmd::{WriteGuard, finite, same_file, write_files_guarded, write_out_guarded};
 
 /// Controls VRChat allows on one expressions menu page.
 const MAX_MENU_CONTROLS: usize = 8;
@@ -144,10 +144,14 @@ pub fn puppet(args: &PuppetArgs) -> Result<()> {
     // ---- Expression menu asset.
     if let Some(path) = &args.menu {
         let control = MenuControlSpec::radial(&menu_name, &args.param);
-        edits.push((
-            path,
-            edit_file(path, |text| graft_menu_control(text, &control))?,
-        ));
+        // The parameters and the menu can be in one file.
+        match edits.iter_mut().find(|(done, _)| same_file(done, path)) {
+            Some((_, text)) => *text = graft_menu_control(text, &control)?,
+            None => edits.push((
+                path,
+                edit_file(path, |text| graft_menu_control(text, &control))?,
+            )),
+        }
     }
 
     let files: Vec<(&Path, &str)> = edits.iter().map(|(p, t)| (*p, t.as_str())).collect();

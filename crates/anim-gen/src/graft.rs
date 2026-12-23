@@ -106,9 +106,6 @@ pub fn graft_expression_parameter(
         _ => None,
     })?
     .context("not an Expression Parameters asset")?;
-    if existing.parameters.iter().any(|p| p.name == parameter.name) {
-        bail!("parameter '{}' is already declared", parameter.name);
-    }
     let used = existing.synced_bits();
     let bits = used + parameter.sync_cost_bits();
     if bits > SYNC_BUDGET_BITS && parameter.sync_cost_bits() > 0 {
@@ -120,9 +117,14 @@ pub fn graft_expression_parameter(
     }
     let mut file = EditableUnityFile::parse(text)?;
     let doc = file.doc_by_file_id(file_id).context("no such document")?;
+    let list = parse_path("parameters");
+    // By the text: as a YAML value, a parameter called `007` would read `7`.
+    if names(&file, doc, &list)?.contains(&parameter.name) {
+        bail!("parameter '{}' is already declared", parameter.name);
+    }
     file.append_sequence_item(
         doc,
-        &parse_path("parameters"),
+        &list,
         &item(|e| emit_expression_param_item(e, parameter)),
     )?;
     // The SDK's own marker for a list that was emptied on purpose.
@@ -296,13 +298,23 @@ pub fn graft_toggle(
     })
 }
 
-/// The first document of `text` that `pick` recognises, with its fileID.
+/// The document of `text` that `pick` recognises, with its fileID. Of several, such as a menu with
+/// its sub-menus stored inside it, the main one; it is an error if none is that.
 fn find_asset<T>(text: &str, pick: impl Fn(VrcAsset) -> Option<T>) -> Result<Option<(i64, T)>> {
     let file = UnityFile::parse(text)?;
-    Ok(file
+    let mut found: Vec<(i64, T)> = file
         .documents
         .iter()
-        .find_map(|d| Some((d.file_id, classify(d).and_then(&pick)?))))
+        .filter_map(|d| Some((d.file_id, classify(d).and_then(&pick)?)))
+        .collect();
+    let main = found
+        .iter()
+        .position(|(id, _)| *id == crate::expressions::EXPRESSIONS_MAIN_FILE_ID);
+    match (main, found.len()) {
+        (Some(i), _) => Ok(Some(found.swap_remove(i))),
+        (None, 0 | 1) => Ok(found.pop()),
+        (None, n) => bail!("the file holds {n} assets of this kind and none is its main one"),
+    }
 }
 
 /// The names of the elements of a list, by whichever name field they have.
@@ -434,6 +446,33 @@ mod tests {
         assert_eq!(p.parameters[1].name, "Hat: red");
         assert_eq!(p.parameters[1].default_value, 1.0);
         assert!(out.menu.unwrap().contains("    name: 'Hat: red'"));
+    }
+
+    #[test]
+    fn the_main_asset_of_several_is_edited() {
+        let main = ExpressionsMenu::new("M").to_unity_yaml(EXPRESSIONS_MAIN_FILE_ID);
+        let (preamble, body) = main.split_at(main.find("--- ").unwrap());
+        let sub = |id: i64| {
+            body.replace(&format!("&{EXPRESSIONS_MAIN_FILE_ID}"), &format!("&{id}"))
+                .replace("m_Name: M", "m_Name: Sub")
+        };
+        let control = MenuControlSpec::toggle("Hat", "Hat");
+        let text = format!("{preamble}{}{body}", sub(-81));
+        let edited = graft_menu_control(&text, &control).unwrap();
+        assert!(edited.find("name: Hat").unwrap() > edited.find("m_Name: M\n").unwrap());
+        let text = format!("{preamble}{}{}", sub(-81), sub(-82));
+        assert!(graft_menu_control(&text, &control).is_err());
+    }
+
+    #[test]
+    fn a_number_like_parameter_is_found() {
+        let parameter = ExpressionParamSpec::float("007");
+        let text = ExpressionParams::new("P")
+            .parameter(parameter.clone())
+            .to_unity_yaml(EXPRESSIONS_MAIN_FILE_ID)
+            .replace("'007'", "007");
+        assert!(text.contains("name: 007\n"));
+        assert!(graft_expression_parameter(&text, &parameter).is_err());
     }
 
     #[test]

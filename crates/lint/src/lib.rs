@@ -21,7 +21,7 @@ use avatar_vrc_descriptor::dynamics::{
 use avatar_vrc_descriptor::{
     AssetRef, AvatarDescriptor, CONTROL_TYPE_SUB_MENU, CONTROL_TYPES_PUPPET, ExpressionParameters,
     ExpressionsMenu, MAX_MENU_CONTROLS, MAX_PARAMETERS, SYNC_BUDGET_BITS, VISEME_COUNT, ValueType,
-    VrcAsset, avatars_in, extract,
+    VrcAsset, avatars_in, editor_only_documents, extract,
 };
 use serde::Serialize;
 
@@ -257,16 +257,6 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
         .flat_map(|(_, params)| &params.parameters)
         .map(|p| p.name.clone())
         .collect();
-    // Names every asset declaring them agrees are Bools.
-    let mut bool_params: BTreeMap<&str, bool> = BTreeMap::new();
-    for p in parameter_assets
-        .iter()
-        .chain(&package.parameters)
-        .flat_map(|(_, params)| &params.parameters)
-    {
-        *bool_params.entry(&p.name).or_insert(true) &= p.value_type == ValueType::Bool;
-    }
-    bool_params.retain(|_, always| *always);
     for (file, params) in &parameter_assets {
         check_parameter_count(file, params, &mut diagnostics);
         check_parameter_budget(file, params, &mut diagnostics);
@@ -279,7 +269,7 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
         if !unread_parameters {
             check_menu_param_refs(file, menu, &declared_params, &mut diagnostics);
         }
-        check_menu_writes(file, menu, &bool_params, &mut diagnostics);
+        check_menu_writes(file, menu, &mut diagnostics);
         check_menu_empty_controls(file, menu, &mut diagnostics);
         check_sub_menus(file, menu, &guid_to_path, &mut diagnostics);
     }
@@ -322,6 +312,16 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
         .iter()
         .map(|(rel, f)| (rel.as_str(), f))
         .collect();
+    let menus_by_guid: BTreeMap<&str, (&str, &ExpressionsMenu)> = menu_assets
+        .iter()
+        .filter_map(|(rel, m)| Some((path_to_guid.get(rel)?.as_str(), (rel.as_str(), m))))
+        .collect();
+    check_puppets(
+        &descriptors,
+        &params_by_guid,
+        &menus_by_guid,
+        &mut diagnostics,
+    );
     unreadable.report_binary_expressions(&descriptors, &guid_to_path, &mut diagnostics);
     for (file, desc) in &descriptors {
         check_descriptor_refs(
@@ -624,15 +624,7 @@ fn check_menu_param_refs(
 
 /// VRC024: a menu control that sets one of VRChat's built-in parameters, which are read-only
 /// (<https://creators.vrchat.com/avatars/animator-parameters/#built-in-parameters>).
-///
-/// VRC025: a puppet control sweeping a Bool. Puppets take Floats, and the SDK's builder refuses a
-/// Bool (<https://creators.vrchat.com/avatars/expression-menu-and-controls/#types-of-controls>).
-fn check_menu_writes(
-    file: &str,
-    menu: &ExpressionsMenu,
-    bool_params: &BTreeMap<&str, bool>,
-    out: &mut Vec<Diagnostic>,
-) {
+fn check_menu_writes(file: &str, menu: &ExpressionsMenu, out: &mut Vec<Diagnostic>) {
     for control in &menu.controls {
         let written: BTreeSet<&String> = control
             .parameter
@@ -651,27 +643,60 @@ fn check_menu_writes(
                 hint: Some("Point the control at a custom parameter of your own.".into()),
             });
         }
-        if !CONTROL_TYPES_PUPPET.contains(&control.control_type) {
+    }
+}
+
+/// VRC025: a puppet control sweeping a Bool. Puppets take Floats, and the SDK's builder refuses a
+/// Bool (<https://creators.vrchat.com/avatars/expression-menu-and-controls/#types-of-controls>).
+///
+/// Judged by the parameters of an avatar that has the menu: another avatar in the project may well
+/// use the same name for something else.
+fn check_puppets(
+    descriptors: &[(String, AvatarDescriptor)],
+    params_by_guid: &BTreeMap<&str, &ExpressionParameters>,
+    menus_by_guid: &BTreeMap<&str, (&str, &ExpressionsMenu)>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let mut swept: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
+    for (_, desc) in descriptors {
+        let guid = desc.expression_parameters.guid.as_deref();
+        let Some(params) = guid.and_then(|g| params_by_guid.get(g)) else {
             continue;
+        };
+        let bools: BTreeSet<&str> = params
+            .parameters
+            .iter()
+            .filter(|p| p.value_type == ValueType::Bool)
+            .map(|p| p.name.as_str())
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut queue: Vec<&str> = desc.expressions_menu.guid.as_deref().into_iter().collect();
+        while let Some(guid) = queue.pop() {
+            let Some((file, menu)) = menus_by_guid.get(guid).filter(|_| seen.insert(guid)) else {
+                continue;
+            };
+            for control in &menu.controls {
+                queue.extend(control.sub_menu.guid.as_deref());
+                if CONTROL_TYPES_PUPPET.contains(&control.control_type) {
+                    let moved = control.sub_parameters.iter().map(String::as_str);
+                    let moved = moved.filter(|n| bools.contains(n));
+                    swept.extend(moved.map(|name| (*file, control.name.as_str(), name)));
+                }
+            }
         }
-        let swept: BTreeSet<&String> = control.sub_parameters.iter().collect();
-        for name in swept
-            .into_iter()
-            .filter(|n| bool_params.contains_key(n.as_str()))
-        {
-            out.push(Diagnostic {
-                severity: Severity::Error,
-                code: "VRC025",
-                message: format!(
-                    "Puppet control '{}' moves '{name}', which is a Bool; the SDK's builder rejects it",
-                    control.name
-                ),
-                file: Some(file.to_string()),
-                hint: Some(
-                    "Declare the parameter as a Float, or use a Toggle or Button for a Bool.".into(),
-                ),
-            });
-        }
+    }
+    for (file, control, name) in swept {
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            code: "VRC025",
+            message: format!(
+                "Puppet control '{control}' moves '{name}', which is a Bool; the SDK's builder rejects it"
+            ),
+            file: Some(file.to_string()),
+            hint: Some(
+                "Declare the parameter as a Float, or use a Toggle or Button for a Bool.".into(),
+            ),
+        });
     }
 }
 
@@ -1672,9 +1697,17 @@ fn check_orphan_expression_params<'a>(
 /// prefab/model instance is normal and can't be judged from this file, so the first two skip it.
 fn check_physbones(file: &str, parsed: &UnityFile, out: &mut Vec<Diagnostic>) {
     let hierarchy = Hierarchy::of(parsed);
+    let physbones: Vec<&avatar_unity_yaml::UnityDocument> = parsed
+        .monobehaviours()
+        .filter(|d| VrcComponent::of(&d.body) == Some(VrcComponent::PhysBone))
+        .collect();
+    if physbones.is_empty() {
+        return;
+    }
+    let editor_only = editor_only_documents(parsed);
 
-    for doc in &parsed.documents {
-        if !doc.is_monobehaviour() || VrcComponent::of(&doc.body) != Some(VrcComponent::PhysBone) {
+    for doc in physbones {
+        if editor_only.contains(&doc.file_id) {
             continue;
         }
         let body = &doc.body;

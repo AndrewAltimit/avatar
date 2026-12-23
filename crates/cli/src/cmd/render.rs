@@ -283,20 +283,20 @@ pub fn render(args: &RenderArgs) -> Result<()> {
         args.width,
         args.height
     );
-    let images = avatar_render::render_views(&scene, &cameras, args.width, args.height)?;
     // The renderer draws at least one pixel.
     let (width, height) = (args.width.max(1), args.height.max(1));
     if args.turntable.is_some() {
-        for (i, image) in images.iter().enumerate() {
-            avatar_render::save_png(&frame_path(&args.output, i), width, height, image)?;
-        }
+        avatar_render::render_each(&scene, &cameras, width, height, |i, image| {
+            avatar_render::save_png(&frame_path(&args.output, i), width, height, &image)
+        })?;
         let (first, last) = (
             frame_path(&args.output, 0),
-            frame_path(&args.output, images.len() - 1),
+            frame_path(&args.output, cameras.len() - 1),
         );
         println!("wrote {} to {}", first.display(), last.display());
         return Ok(());
     }
+    let images = avatar_render::render_views(&scene, &cameras, width, height)?;
     // The cells left over match the pictures: a corner of one is background.
     let background = images[0].first_chunk().copied().unwrap_or_default();
     let (width, height, sheet) = avatar_render::contact_sheet(&images, width, height, background);

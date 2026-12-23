@@ -228,7 +228,25 @@ pub fn render_views(
     width: u32,
     height: u32,
 ) -> Result<Vec<Vec<u8>>> {
-    pollster::block_on(gpu::render(scene, cameras, width.max(1), height.max(1)))
+    let mut views = Vec::with_capacity(cameras.len());
+    render_each(scene, cameras, width, height, |_, view| {
+        views.push(view);
+        Ok(())
+    })?;
+    Ok(views)
+}
+
+/// [`render_views`], handing each picture and its index to `done` as soon as it is drawn, so that a
+/// long series need not fit in memory. An error from `done` ends the series.
+pub fn render_each(
+    scene: &Scene,
+    cameras: &[Camera],
+    width: u32,
+    height: u32,
+    done: impl FnMut(usize, Vec<u8>) -> Result<()>,
+) -> Result<()> {
+    let (width, height) = (width.max(1), height.max(1));
+    pollster::block_on(gpu::render(scene, cameras, width, height, done))
 }
 
 /// Decode one sRGB channel (`0..=1`) to linear light, the space [`RenderMesh::color`] is in.

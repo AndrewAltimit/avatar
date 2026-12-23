@@ -37,7 +37,8 @@ arrive here already posed.
   aspect allows; `Camera::frame_orbit` for several yaws at one distance.
 - `Scene::world_bounds()` — AABB over all placed meshes.
 - `render_to_rgba(&scene, w, h) -> Result<Vec<u8>>` — returns `Err` if no GPU adapter is available;
-  `render_views(&scene, &cameras, w, h)` draws several cameras over one upload.
+  `render_views(&scene, &cameras, w, h)` draws several cameras over one upload;
+  `render_each` hands over each picture as it is drawn, for series too long to hold in memory.
 - `contact_sheet(&images, w, h, background)` — tile equally sized pictures into one.
 - `save_png(path, w, h, &rgba)`, `compute_normals(positions, indices)`.
 
