@@ -36,7 +36,7 @@ The overall rank is the worst of the metrics actually measured.
 | PhysBone Colliders | — | ✅ | `MonoBehaviour` with `bonesAsSpheres`/`insideBounds`. |
 | PhysBone Affected Transforms | — | ✅ | Σ over PhysBones of the moving transforms under each root (see below). |
 | PhysBone Collision Check Count | — | ✅ | Σ over PhysBones of `affected transforms × assigned colliders`. |
-| Contacts | — | ✅ | `MonoBehaviour` with `collisionTags` (sender + receiver), except "Local Only" receivers. |
+| Contacts | — | ✅ | `MonoBehaviour` with `collisionTags` (sender + receiver), except ["Local Only"](https://creators.vrchat.com/common-components/contacts/#filtering) ones. |
 | Particle Systems | — | ✅ | `ParticleSystem` (class 198). |
 | Total Particles | — | ✅ | Σ over `ParticleSystem`s of max particles (see below). |
 | Mesh Particle Polygons | — | ✅ | Σ over mesh-mode particle renderers of `mesh triangles × max particles` (see below). |
@@ -118,7 +118,8 @@ totals are then a lower bound).
 
 **Project scope:** an avatar is the GameObject carrying the VRC Avatar Descriptor and everything below it,
 so a scene's sun and camera, its props, and other avatars aren't charged to it. A file with several
-avatars gives one report each, named after their GameObjects.
+avatars gives one report each, named after their GameObjects. Objects tagged `EditorOnly`, and
+everything below them, aren't counted: Unity leaves them out of the build.
 
 ### How PhysBone affected-transform & collision-check counts are resolved
 
@@ -201,7 +202,7 @@ ranked metrics and noted in `not_evaluated`).
 ## The threshold tables
 
 Encoded as data on `Metric::limits(Platform)` (PLAN §7, risk 3: rules as data, not constants).
-Source: VRChat's [Avatar Performance Ranking System][src]. Each cell is the inclusive upper bound for
+Source: VRChat's [Avatar Performance Ranking System][src] (last compared 2026-12-23). Each cell is the inclusive upper bound for
 that tier; the next worse tier starts one above it, and anything over **Poor** is **Very Poor**.
 
 ### PC (Windows)

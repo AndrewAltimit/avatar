@@ -143,6 +143,20 @@ pub struct StateInfo {
     pub motion: MotionRef,
 }
 
+/// One operation of a VRChat **Avatar Parameter Driver** state behaviour.
+#[derive(Debug, Clone, Serialize)]
+pub struct DriverOperation {
+    /// 0 Set, 1 Add, 2 Random, 3 Copy.
+    pub kind: i64,
+    /// The parameter written to.
+    pub destination: String,
+    /// The parameter a Copy reads.
+    pub source: Option<String>,
+}
+
+/// The driver's Copy operation, the only one that reads a parameter.
+const DRIVER_COPY: i64 = 3;
+
 /// An AnimatorController parsed from a `.controller` file.
 #[derive(Debug, Clone, Serialize)]
 pub struct AnimatorController {
@@ -164,6 +178,11 @@ pub struct AnimatorController {
     pub states: Vec<StateInfo>,
     /// Every external motion guid referenced by a blend-tree child (`m_Childs[].m_Motion`).
     pub blend_tree_motion_guids: Vec<String>,
+    /// Parameters states read directly: the active Speed, Motion Time, Mirror, and Cycle Offset
+    /// ones.
+    pub state_parameters: Vec<String>,
+    /// Every operation of every Avatar Parameter Driver in the file.
+    pub driver_operations: Vec<DriverOperation>,
 }
 
 impl AnimatorController {
@@ -197,6 +216,8 @@ impl AnimatorController {
         let mut state_count = 0;
         let mut states = Vec::new();
         let mut blend_tree_motion_guids = Vec::new();
+        let mut state_parameters = Vec::new();
+        let mut driver_operations = Vec::new();
 
         for doc in &file.documents {
             match doc.class_id {
@@ -218,6 +239,7 @@ impl AnimatorController {
                     state_count += 1;
                     let wd = field_bool(&doc.body, "m_WriteDefaultValues").unwrap_or(true);
                     write_defaults.push(wd);
+                    state_parameters.extend(active_state_parameters(&doc.body));
                     states.push(StateInfo {
                         name: doc.name_text(),
                         write_defaults: wd,
@@ -225,6 +247,9 @@ impl AnimatorController {
                     });
                 }
                 ANIMATOR_STATE_MACHINE => state_machines.push(parse_state_machine(&doc.body)),
+                _ if doc.is_monobehaviour() => {
+                    collect_driver_operations(&doc.body, &mut driver_operations);
+                }
                 _ => {}
             }
         }
@@ -239,6 +264,8 @@ impl AnimatorController {
             state_count,
             states,
             blend_tree_motion_guids,
+            state_parameters,
+            driver_operations,
         })
     }
 
@@ -262,6 +289,34 @@ fn collect_conditions(body: &Yaml, out: &mut Vec<AnimatorCondition>) {
             mode: field_i64(c, "m_ConditionMode").unwrap_or(0),
             // Unity's serialized field is the (misspelled) `m_EventTreshold`.
             threshold: field_f64(c, "m_EventTreshold").unwrap_or(0.0),
+        });
+    }
+}
+
+/// A state names a parameter for each of these even when it isn't ticked, so check the flag too.
+fn active_state_parameters(body: &Yaml) -> impl Iterator<Item = String> {
+    ["Speed", "Time", "Mirror", "CycleOffset"]
+        .into_iter()
+        .filter(|what| field_bool(body, &format!("m_{what}ParameterActive")).unwrap_or(false))
+        .filter_map(|what| field_text(body, &format!("m_{what}Parameter")))
+        .filter(|name| !name.is_empty())
+}
+
+/// Read a state behaviour's `parameters` if it is an Avatar Parameter Driver.
+/// <https://creators.vrchat.com/avatars/state-behaviors/#avatar-parameter-driver>
+fn collect_driver_operations(body: &Yaml, out: &mut Vec<DriverOperation>) {
+    if body["localOnly"].is_badvalue() {
+        return;
+    }
+    for p in body["parameters"].as_vec().into_iter().flatten() {
+        let Some(destination) = field_text(p, "name").filter(|n| !n.is_empty()) else {
+            continue;
+        };
+        let kind = field_i64(p, "type").unwrap_or(0);
+        out.push(DriverOperation {
+            kind,
+            destination,
+            source: field_text(p, "source").filter(|s| kind == DRIVER_COPY && !s.is_empty()),
         });
     }
 }

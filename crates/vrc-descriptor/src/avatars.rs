@@ -13,7 +13,8 @@ pub struct AvatarScope {
     /// The name of the GameObject carrying the descriptor.
     pub name: Option<String>,
     /// The avatar's objects: its GameObject, everything below that, their components, and the
-    /// prefab instances nested in there (with the placeholders for the objects inside those).
+    /// prefab instances nested in there (with the placeholders for the objects inside those). Objects
+    /// tagged `EditorOnly` are left out along with everything below them, as in a build.
     pub file: UnityFile,
     /// `false` if the file doesn't say where the descriptor sits, so `file` is all of it.
     pub isolated: bool,
@@ -21,16 +22,24 @@ pub struct AvatarScope {
 
 /// Every avatar (GameObject with a VRC Avatar Descriptor) in a file, in file order.
 pub fn avatars_in(file: &UnityFile) -> Vec<AvatarScope> {
-    file.documents
+    let descriptors: Vec<&UnityDocument> = file
+        .documents
         .iter()
         .filter(|d| matches!(classify(d), Some(VrcAsset::Descriptor(_))))
+        .collect();
+    if descriptors.is_empty() {
+        return Vec::new();
+    }
+    let ownership = Ownership::of(file);
+    descriptors
+        .into_iter()
         .map(|descriptor| {
             let root = file_id(descriptor, "m_GameObject");
             let object = root.and_then(|id| {
                 let mut objects = file.documents.iter();
                 objects.find(|d| d.class_id == GAME_OBJECT && d.file_id == id)
             });
-            let ids = object.and_then(|o| subtree(file, o.file_id));
+            let ids = object.and_then(|o| ownership.subtree(o.file_id));
             AvatarScope {
                 name: object.and_then(UnityDocument::name_text),
                 isolated: ids.is_some(),
@@ -62,67 +71,94 @@ fn file_id(doc: &UnityDocument, key: &str) -> Option<i64> {
     field_i64(&doc.body[key], "fileID").filter(|&id| id != 0)
 }
 
-/// The fileIDs of every document belonging to GameObject `root` or anything below it. `None` if the
-/// file has no transform for it, leaving nothing to go by.
-fn subtree(file: &UnityFile, root: i64) -> Option<HashSet<i64>> {
-    // What each document belongs to: it is part of the avatar if any of these are.
-    let owners = |doc: &UnityDocument| -> Vec<i64> {
-        if doc.stripped {
-            return file_id(doc, "m_PrefabInstance").into_iter().collect();
-        }
-        match doc.class_id {
-            // Found through its transform.
-            GAME_OBJECT => Vec::new(),
-            PREFAB_INSTANCE => {
-                field_i64(&doc.body["m_Modification"]["m_TransformParent"], "fileID")
-                    .into_iter()
-                    .collect()
+/// What belongs to what in a file, gathered once for all of its avatars.
+#[derive(Default)]
+struct Ownership {
+    /// Document → the documents that are part of an avatar if it is.
+    owned: HashMap<i64, Vec<i64>>,
+    /// GameObjects with a transform of their own.
+    placed: HashSet<i64>,
+    /// Placeholder of an object in a prefab instance → that instance.
+    instance_of: HashMap<i64, i64>,
+    /// GameObjects tagged `EditorOnly` and their transforms → the GameObject. Unity strips these
+    /// from builds, so they never reach VRChat. <https://docs.unity3d.com/Manual/Tags.html>
+    editor_only: HashMap<i64, i64>,
+}
+
+impl Ownership {
+    fn of(file: &UnityFile) -> Self {
+        // What each document belongs to: it is part of the avatar if any of these are.
+        let owners = |doc: &UnityDocument| -> Option<i64> {
+            if doc.stripped {
+                return file_id(doc, "m_PrefabInstance");
             }
-            _ if is_transform(doc) => file_id(doc, "m_Father").into_iter().collect(),
-            _ => file_id(doc, "m_GameObject").into_iter().collect(),
-        }
-    };
-    let mut owned: HashMap<i64, Vec<i64>> = HashMap::new();
-    let mut has_transform = false;
-    for doc in &file.documents {
-        for owner in owners(doc).into_iter().filter(|&id| id != 0) {
-            owned.entry(owner).or_default().push(doc.file_id);
-        }
-        if is_transform(doc)
-            && !doc.stripped
-            && let Some(object) = file_id(doc, "m_GameObject")
-        {
-            has_transform |= object == root;
-            owned.entry(object).or_default().push(doc.file_id);
-            // The transform leads down the hierarchy; its GameObject leads to the components.
-            owned.entry(doc.file_id).or_default().push(object);
-            let children = doc.body["m_Children"].as_vec().into_iter().flatten();
-            for child in children.filter_map(|c| field_i64(c, "fileID")) {
-                owned.entry(doc.file_id).or_default().push(child);
+            match doc.class_id {
+                // Found through its transform.
+                GAME_OBJECT => None,
+                PREFAB_INSTANCE => {
+                    field_i64(&doc.body["m_Modification"]["m_TransformParent"], "fileID")
+                }
+                _ if is_transform(doc) => file_id(doc, "m_Father"),
+                _ => file_id(doc, "m_GameObject"),
+            }
+        };
+        let mut out = Ownership::default();
+        for doc in &file.documents {
+            if doc.class_id == GAME_OBJECT && doc.body["m_TagString"].as_str() == Some("EditorOnly")
+            {
+                out.editor_only.insert(doc.file_id, doc.file_id);
             }
         }
+        for doc in &file.documents {
+            if let Some(owner) = owners(doc).filter(|&id| id != 0) {
+                out.owned.entry(owner).or_default().push(doc.file_id);
+            }
+            if is_transform(doc)
+                && !doc.stripped
+                && let Some(object) = file_id(doc, "m_GameObject")
+            {
+                out.placed.insert(object);
+                if out.editor_only.contains_key(&object) {
+                    out.editor_only.insert(doc.file_id, object);
+                }
+                out.owned.entry(object).or_default().push(doc.file_id);
+                // The transform leads down the hierarchy; its GameObject leads to the components.
+                let below = out.owned.entry(doc.file_id).or_default();
+                below.push(object);
+                let children = doc.body["m_Children"].as_vec().into_iter().flatten();
+                below.extend(children.filter_map(|c| field_i64(c, "fileID")));
+            }
+            if doc.stripped
+                && let Some(instance) = file_id(doc, "m_PrefabInstance")
+            {
+                out.instance_of.insert(doc.file_id, instance);
+            }
+        }
+        out
+    }
+
+    /// The fileIDs of every document belonging to GameObject `root` or anything below it. `None` if
+    /// the file has no transform for it, leaving nothing to go by.
+    fn subtree(&self, root: i64) -> Option<HashSet<i64>> {
+        let mut found = HashSet::from([root]);
+        let mut queue = vec![root];
         // A descriptor added to a prefab instance's root object: the instance is the avatar.
-        if doc.stripped
-            && doc.file_id == root
-            && let Some(instance) = file_id(doc, "m_PrefabInstance")
-        {
-            has_transform = true;
-            owned.entry(root).or_default().push(instance);
+        if let Some(&instance) = self.instance_of.get(&root) {
+            found.insert(instance);
+            queue.push(instance);
+        } else if !self.placed.contains(&root) {
+            return None;
         }
-    }
-    if !has_transform {
-        return None;
-    }
-    let mut found = HashSet::from([root]);
-    let mut queue = vec![root];
-    while let Some(id) = queue.pop() {
-        for &next in owned.get(&id).into_iter().flatten() {
-            if found.insert(next) {
-                queue.push(next);
+        while let Some(id) = queue.pop() {
+            for &next in self.owned.get(&id).into_iter().flatten() {
+                let stripped = self.editor_only.get(&next).is_some_and(|&o| o != root);
+                if !stripped && found.insert(next) {
+                    queue.push(next);
+                }
             }
         }
+        Some(found)
     }
-    Some(found)
 }
 
 #[cfg(test)]
@@ -174,6 +210,28 @@ mod tests {
         assert_eq!(ids(&avatars[0]), [20, 21, 22, 30, 31, 32, 40, 41, 42]);
         assert_eq!(ids(&avatars[1]), [60, 61, 62]);
         assert!(avatars.iter().all(|a| a.isolated));
+    }
+
+    #[test]
+    fn editor_only_objects_are_not_part_of_the_avatar() {
+        let tagged = object(30, "Reference", 21, &[41]).replacen(
+            "m_Name",
+            "m_TagString: EditorOnly\n  m_Name",
+            1,
+        );
+        let scene = object(20, "Miku", 0, &[31, 51])
+            + &component(114, 22, 20, DESCRIPTOR)
+            + &tagged
+            + &component(108, 32, 30, "m_Type: 1")
+            + &object(40, "Below", 31, &[])
+            + &object(50, "Hips", 21, &[]);
+        let avatars = avatars_in(&UnityFile::parse(&scene).unwrap());
+        assert_eq!(ids(&avatars[0]), [20, 21, 22, 50, 51]);
+
+        // Tagging the avatar itself, as some do to keep a spare out of the scene, hides nothing.
+        let spare = scene.replacen("m_Name: Miku", "m_Name: Miku\n  m_TagString: EditorOnly", 1);
+        let avatars = avatars_in(&UnityFile::parse(&spare).unwrap());
+        assert_eq!(ids(&avatars[0]), [20, 21, 22, 50, 51]);
     }
 
     #[test]

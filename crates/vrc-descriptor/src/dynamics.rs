@@ -7,7 +7,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use avatar_unity_yaml::{UnityFile, Yaml, field_bool, field_f64, field_i64};
+use avatar_unity_yaml::{
+    UnityFile, Yaml, field_bool, field_f64, field_i64, field_text, scalar_text,
+};
 
 use crate::AssetRef;
 
@@ -18,10 +20,13 @@ pub enum VrcComponent {
     PhysBoneCollider,
     /// A contact sender or receiver that counts toward the performance rank.
     Contact,
-    /// A contact receiver filtered to "Local Only", which VRChat does not count.
-    LocalOnlyReceiver,
+    /// A contact sender or receiver filtered to "Local Only", which VRChat does not rank.
+    /// <https://creators.vrchat.com/common-components/contacts/#filtering>
+    LocalOnlyContact,
     /// `VRCRaycast`.
     Raycast,
+    /// `VRCHeadChop`.
+    HeadChop,
     /// Any of the `VRC*Constraint` components.
     Constraint,
 }
@@ -30,10 +35,8 @@ impl VrcComponent {
     pub fn of(body: &Yaml) -> Option<Self> {
         let has = |key: &str| !body[key].is_badvalue();
         if has("collisionTags") {
-            // Only receivers carry `receiverType`.
-            let local_only = has("receiverType") && field_bool(body, "localOnly").unwrap_or(false);
-            Some(if local_only {
-                Self::LocalOnlyReceiver
+            Some(if field_bool(body, "localOnly").unwrap_or(false) {
+                Self::LocalOnlyContact
             } else {
                 Self::Contact
             })
@@ -43,12 +46,63 @@ impl VrcComponent {
             Some(Self::PhysBone)
         } else if has("raycastDirection") && has("behaviorOnMiss") {
             Some(Self::Raycast)
+        } else if has("targetBones") && has("globalScaleFactor") {
+            Some(Self::HeadChop)
         } else if has("Sources") && has("TargetTransform") {
             Some(Self::Constraint)
         } else {
             None
         }
     }
+}
+
+/// The `receiverType` that reports a 0–1 distance rather than a hit.
+pub const RECEIVER_PROXIMITY: i64 = 2;
+
+/// A contact sender or receiver's settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contact {
+    pub collision_tags: Vec<String>,
+    /// What a receiver does with a hit; `None` on a sender.
+    pub receiver: Option<ContactReceiver>,
+}
+
+/// The receiver half of a [`Contact`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactReceiver {
+    /// 0 Constant, 1 OnEnter, 2 Proximity ([`RECEIVER_PROXIMITY`]).
+    pub receiver_type: i64,
+    /// The animator parameter it sets; empty if none.
+    pub parameter: String,
+    /// "Write to Shaders", which works without a parameter.
+    pub writes_to_materials: bool,
+}
+
+impl Contact {
+    /// Read a contact's `MonoBehaviour` body; `None` for any other component.
+    pub fn of(body: &Yaml) -> Option<Self> {
+        let tags = body["collisionTags"].as_vec()?;
+        let receiver = field_i64(body, "receiverType").map(|receiver_type| ContactReceiver {
+            receiver_type,
+            parameter: field_text(body, "parameter").unwrap_or_default(),
+            writes_to_materials: field_bool(body, "writeToMaterials").unwrap_or(false),
+        });
+        Some(Contact {
+            collision_tags: tags
+                .iter()
+                .filter_map(scalar_text)
+                .filter(|t| !t.is_empty())
+                .collect(),
+            receiver,
+        })
+    }
+}
+
+/// `true` for a `DynamicBone` component (the third-party asset PhysBones replaced).
+pub fn is_dynamic_bone(body: &Yaml) -> bool {
+    ["m_Damping", "m_Elasticity", "m_Stiffness", "m_Inert"]
+        .iter()
+        .all(|key| !body[*key].is_badvalue())
 }
 
 /// `true` for Unity's built-in constraint classes. Ids from
@@ -98,6 +152,12 @@ pub struct PhysBoneReach {
     /// Transforms moved: descendants of the root (itself the immovable anchor), plus an endpoint
     /// per chain tip when `endpointPosition` is set.
     pub affected: u64,
+    /// Transforms in the chain, the root included and endpoints not.
+    pub transforms: u64,
+    /// `true` if nothing can move although there are child bones: the root of several childless bones
+    /// is held still ("Multi Child Type: Ignore") and, without an endpoint, so is each of them.
+    /// <https://creators.vrchat.com/common-components/physbones/#transforms>
+    pub immobile: bool,
     /// `true` if part of the chain continues inside a nested instance, so `affected` is too low.
     pub partial: bool,
 }
@@ -162,6 +222,7 @@ impl Hierarchy {
         // `seen` also ends the walk on a corrupt file whose `m_Children` form a cycle.
         let mut seen = HashSet::from([root]);
         let mut stack = vec![root];
+        let mut branches = 0;
         while let Some(id) = stack.pop() {
             nodes += 1;
             let mut is_tip = true;
@@ -175,15 +236,27 @@ impl Hierarchy {
                 } else if self.children.contains_key(&child) && seen.insert(child) {
                     stack.push(child);
                     is_tip = false;
+                    branches += u64::from(id == root);
                 }
             }
             leaves += u64::from(is_tip);
         }
         let mut affected = nodes - 1;
-        if has_endpoint(body) {
+        let endpoint = has_endpoint(body);
+        if endpoint {
             affected += leaves;
         }
-        PhysBoneReach { affected, partial }
+        let ignores_root = field_i64(body, "multiChildType") == Some(0);
+        PhysBoneReach {
+            affected,
+            transforms: nodes,
+            immobile: ignores_root
+                && !endpoint
+                && !partial
+                && branches > 1
+                && nodes == branches + 1,
+            partial,
+        }
     }
 }
 
@@ -530,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_raycasts_and_local_only_receivers() {
+    fn recognizes_raycasts_and_local_only_contacts() {
         let kind = |fields: &str| {
             let file = parse(&format!("--- !u!114 &1\nMonoBehaviour:\n{fields}"));
             VrcComponent::of(&file.documents[0].body)
@@ -549,7 +622,12 @@ mod tests {
         assert_eq!(kind(&format!("{receiver}0\n")), Some(VrcComponent::Contact));
         assert_eq!(
             kind(&format!("{receiver}1\n")),
-            Some(VrcComponent::LocalOnlyReceiver)
+            Some(VrcComponent::LocalOnlyContact)
+        );
+        // Senders have the option too, and an older SDK's don't serialize it.
+        assert_eq!(
+            kind(&format!("{contact}  localOnly: 1\n")),
+            Some(VrcComponent::LocalOnlyContact)
         );
         assert_eq!(kind("  m_Name: x\n"), None);
     }

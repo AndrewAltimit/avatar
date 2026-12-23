@@ -548,7 +548,10 @@ impl Counts {
             Some(VrcComponent::PhysBone) => self.physbones += 1,
             Some(VrcComponent::Raycast) => self.raycasts += 1,
             // Constraints are tallied by `resolve_constraints`.
-            Some(VrcComponent::LocalOnlyReceiver | VrcComponent::Constraint) | None => {}
+            Some(
+                VrcComponent::LocalOnlyContact | VrcComponent::HeadChop | VrcComponent::Constraint,
+            )
+            | None => {}
         }
     }
 
