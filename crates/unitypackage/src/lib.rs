@@ -416,14 +416,6 @@ impl UnityPackage {
                 }
                 report.files_written += 1;
                 report.bytes_written += asset.len() as u64;
-
-                if let Some(meta) = e.meta.as_deref() {
-                    let meta_path = append_ext(&target, "meta");
-                    let rel = format!("{rel}.meta");
-                    if write_entry(&meta_path, meta, &rel, &mut created, &mut report) {
-                        report.meta_written += 1;
-                    }
-                }
             } else {
                 // Folder entry: materialize the directory so empty folders survive. Two spellings
                 // of one folder merge, which loses nothing.
@@ -433,7 +425,18 @@ impl UnityPackage {
                             report.folders_created += 1;
                         }
                     }
-                    Err(e) => report.fail(rel, &e),
+                    Err(e) => {
+                        report.fail(rel, &e);
+                        continue;
+                    }
+                }
+            }
+            // A folder's too: it is an asset with a GUID of its own.
+            if let Some(meta) = e.meta.as_deref() {
+                let meta_path = append_ext(&target, "meta");
+                let rel = format!("{rel}.meta");
+                if write_entry(&meta_path, meta, &rel, &mut created, &mut report) {
+                    report.meta_written += 1;
                 }
             }
         }

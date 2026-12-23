@@ -160,19 +160,32 @@ impl BlendTree {
                 e.kv("m_Childs", "[]");
             } else {
                 e.key("m_Childs");
-                for c in &self.children {
+                // Unity finds the two children around the blend value by walking a 1D tree's
+                // thresholds upwards; out of order it blends the wrong pair.
+                let mut children: Vec<&ChildMotion> = self.children.iter().collect();
+                if self.blend_type == BLEND_TYPE_1D && !self.automatic_thresholds {
+                    children.sort_by(|a, b| a.threshold.total_cmp(&b.threshold));
+                }
+                for c in children {
                     emit_child(e, c);
                 }
             }
             // `m_BlendParameter` / `m_BlendParameterY` are *string* fields (parameter names).
             e.kv_str("m_BlendParameter", &self.blend_parameter);
             e.kv_str("m_BlendParameterY", &self.blend_parameter_y);
-            e.kv_i64("m_MinThreshold", 0);
+            e.kv_f32("m_MinThreshold", self.min_threshold());
             e.kv_f32("m_MaxThreshold", self.max_threshold());
             e.kv_i64("m_UseAutomaticThresholds", self.automatic_thresholds as i64);
             e.kv_i64("m_NormalizedBlendValues", 0);
             e.kv_i64("m_BlendType", self.blend_type);
         });
+    }
+
+    fn min_threshold(&self) -> f32 {
+        self.children
+            .iter()
+            .map(|c| c.threshold)
+            .fold(0.0_f32, f32::min)
     }
 
     fn max_threshold(&self) -> f32 {
@@ -502,5 +515,23 @@ mod tests {
             .clip("a000000000000000000000000000000b", 1.0)
             .to_gated_layer_fragment("Blink", 0.01, 0.005, &mut IdGen::new("Blink puppet"));
         assert_eq!(frag, again);
+    }
+
+    /// Unity reads a 1D tree's children in order of threshold, whatever order they were given in.
+    #[test]
+    fn children_of_a_1d_tree_are_written_in_threshold_order() {
+        let tree = BlendTree::analog_gesture("T", "W")
+            .clip("a".repeat(32), 1.0)
+            .clip("b".repeat(32), -1.0)
+            .clip("c".repeat(32), 0.5);
+        let mut e = Emitter::new();
+        tree.emit_tree(&mut e, 1);
+        let file = UnityFile::parse(&e.into_string()).unwrap();
+        let body = &file.documents[0].body;
+        let thresholds: Vec<f64> = (0..3)
+            .map(|i| avatar_unity_yaml::field_f64(&body["m_Childs"][i], "m_Threshold").unwrap())
+            .collect();
+        assert_eq!(thresholds, [-1.0, 0.5, 1.0]);
+        assert_eq!(body["m_MinThreshold"].as_i64(), Some(-1));
     }
 }

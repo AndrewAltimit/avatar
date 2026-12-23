@@ -144,7 +144,9 @@ fn anim_gen_clip_json_is_machine_readable_and_emits_no_raw_yaml() {
     // In --json mode stdout is the report, not the YAML — it must be parseable JSON.
     let v: serde_json::Value = serde_json::from_str(&out).expect("stdout is JSON, not raw YAML");
     assert_eq!(v["kind"], "clip");
-    assert!(v["clip_file_id"].is_u64(), "carries the allocated fileID");
+    // What `--clip GUID@THRESHOLD` refers to, and what Unity itself writes.
+    assert_eq!(v["clip_file_id"], 7400000);
+    assert!(v["yaml"].as_str().unwrap().contains("--- !u!74 &7400000\n"));
     assert_eq!(v["written"], false, "no -o, so nothing was written");
     // The YAML asset is embedded in the report so an agent gets both in one call.
     assert!(

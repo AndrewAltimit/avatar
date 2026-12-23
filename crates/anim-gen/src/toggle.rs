@@ -157,42 +157,7 @@ pub fn generate_toggle(spec: &ToggleSpec) -> ToggleBundle {
     let params_name = format!("{}_Params", spec.name);
     let menu_name = format!("{}_Menu", spec.name);
 
-    // Clips: every target held at its on-value in the On clip and at 0 in the Off clip. The Off
-    // clip animates the same properties so the toggle is authoritative both ways under VRChat's
-    // recommended Write Defaults OFF (nothing else has to restore the state).
-    let mut on_clip = AnimationClip::new(&on_name);
-    let mut off_clip = AnimationClip::new(&off_name);
-    for t in &spec.targets {
-        match t {
-            ToggleTarget::GameObject { path } => {
-                on_clip.add_float_curve(FloatCurve::game_object_active(
-                    path.clone(),
-                    vec![Keyframe::flat(0.0, 1.0)],
-                ));
-                off_clip.add_float_curve(FloatCurve::game_object_active(
-                    path.clone(),
-                    vec![Keyframe::flat(0.0, 0.0)],
-                ));
-            }
-            ToggleTarget::Blendshape {
-                path,
-                shape,
-                on_value,
-            } => {
-                on_clip.add_float_curve(FloatCurve::blendshape(
-                    path.clone(),
-                    shape,
-                    vec![Keyframe::flat(0.0, *on_value)],
-                ));
-                off_clip.add_float_curve(FloatCurve::blendshape(
-                    path.clone(),
-                    shape,
-                    vec![Keyframe::flat(0.0, 0.0)],
-                ));
-            }
-        }
-    }
-
+    let [on_clip, off_clip] = toggle_clips(spec);
     let mut on_ids = IdGen::new(&on_name);
     let on_clip_id = on_ids.alloc();
     let mut off_ids = IdGen::new(&off_name);
@@ -213,6 +178,7 @@ pub fn generate_toggle(spec: &ToggleSpec) -> ToggleBundle {
         &ObjectRef::external(on_clip_id, &on_guid, 2),
         &ObjectRef::external(off_clip_id, &off_guid, 2),
         spec.default_on,
+        false,
         &mut ids,
     );
     let controller = AnimatorController::new(&controller_name)
@@ -299,9 +265,51 @@ pub fn generate_toggle(spec: &ToggleSpec) -> ToggleBundle {
     }
 }
 
+/// The `<name>_On` and `<name>_Off` clips of a toggle, in that order.
+pub(crate) fn toggle_clips(spec: &ToggleSpec) -> [AnimationClip; 2] {
+    // Clips: every target held at its on-value in the On clip and at 0 in the Off clip. The Off
+    // clip animates the same properties so the toggle is authoritative both ways under VRChat's
+    // recommended Write Defaults OFF (nothing else has to restore the state).
+    let mut on_clip = AnimationClip::new(format!("{}_On", spec.name));
+    let mut off_clip = AnimationClip::new(format!("{}_Off", spec.name));
+    for t in &spec.targets {
+        match t {
+            ToggleTarget::GameObject { path } => {
+                on_clip.add_float_curve(FloatCurve::game_object_active(
+                    path.clone(),
+                    vec![Keyframe::flat(0.0, 1.0)],
+                ));
+                off_clip.add_float_curve(FloatCurve::game_object_active(
+                    path.clone(),
+                    vec![Keyframe::flat(0.0, 0.0)],
+                ));
+            }
+            ToggleTarget::Blendshape {
+                path,
+                shape,
+                on_value,
+            } => {
+                on_clip.add_float_curve(FloatCurve::blendshape(
+                    path.clone(),
+                    shape,
+                    vec![Keyframe::flat(0.0, *on_value)],
+                ));
+                off_clip.add_float_curve(FloatCurve::blendshape(
+                    path.clone(),
+                    shape,
+                    vec![Keyframe::flat(0.0, 0.0)],
+                ));
+            }
+        }
+    }
+    [on_clip, off_clip]
+}
+
 /// Emit the two-state toggle fragment: an `AnimatorStateMachine` (1107) with `Off` and `On`
 /// states (1102) playing `off_motion` / `on_motion`, and instant transitions both ways (1101)
-/// conditioned on the `Bool` `parameter`. Returns the fragment text (no preamble) and the
+/// conditioned on the `Bool` `parameter`. The Off clip writes the same properties back to their off
+/// values, so the layer works with `write_defaults` either way: match the rest of the controller
+/// (off, VRChat's recommendation, in a new one). Returns the fragment text (no preamble) and the
 /// state-machine fileID for the owning layer's `m_StateMachine`.
 pub fn toggle_state_fragment(
     name: &str,
@@ -309,6 +317,7 @@ pub fn toggle_state_fragment(
     on_motion: &ObjectRef,
     off_motion: &ObjectRef,
     default_on: bool,
+    write_defaults: bool,
     ids: &mut IdGen,
 ) -> (String, i64) {
     let sm_id = ids.alloc();
@@ -359,8 +368,22 @@ pub fn toggle_state_fragment(
     });
 
     // --- The two AnimatorStates (1102)
-    emit_toggle_state(&mut e, off_state_id, "Off", off_motion, to_on_id);
-    emit_toggle_state(&mut e, on_state_id, "On", on_motion, to_off_id);
+    emit_toggle_state(
+        &mut e,
+        off_state_id,
+        "Off",
+        off_motion,
+        write_defaults,
+        to_on_id,
+    );
+    emit_toggle_state(
+        &mut e,
+        on_state_id,
+        "On",
+        on_motion,
+        write_defaults,
+        to_off_id,
+    );
 
     // --- The two AnimatorStateTransitions (1101)
     emit_toggle_transition(&mut e, to_on_id, parameter, CONDITION_IF, on_state_id);
@@ -374,6 +397,7 @@ fn emit_toggle_state(
     state_id: i64,
     name: &str,
     motion: &ObjectRef,
+    write_defaults: bool,
     transition_id: i64,
 ) {
     e.doc_header(1102, state_id);
@@ -393,9 +417,7 @@ fn emit_toggle_state(
         e.kv("m_StateMachineBehaviours", "[]");
         e.kv("m_Position", "{x: 50, y: 50, z: 0}");
         e.kv("m_IKOnFeet", "0");
-        // Write Defaults OFF — VRChat's FX recommendation; the Off clip writes the same
-        // properties back to their off values, so nothing depends on default-state restore.
-        e.kv("m_WriteDefaultValues", "0");
+        e.kv_i64("m_WriteDefaultValues", write_defaults as i64);
         e.kv("m_Mirror", "0");
         e.kv("m_SpeedParameterActive", "0");
         e.kv("m_MirrorParameterActive", "0");

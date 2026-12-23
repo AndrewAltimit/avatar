@@ -280,15 +280,17 @@ pub fn migrate(opts: &MigrateOptions) -> Result<MigrationReport> {
     if !assets_root.is_dir() {
         bail!("{} has no Assets/ directory", opts.source_project.display());
     }
+    check_output(opts)?;
     let files = walk_assets(&assets_root);
     let guid_index = build_guid_index(&files);
 
     // ---- 0. Bundled VPM packages (loaded first: they feed the shader index and the GUID dedupe)
-    let scratch = std::env::temp_dir().join(format!("avatar-migrate-{}", std::process::id()));
+    let scratch = Scratch::new();
     let mut packages: Vec<VpmPackage> = Vec::new();
-    for p in &opts.vpm_packages {
+    for (i, p) in opts.vpm_packages.iter().enumerate() {
         packages.push(
-            VpmPackage::load(p, &scratch)
+            // A folder each: two packages may both be called `package.zip`.
+            VpmPackage::load(p, &scratch.0.join(i.to_string()))
                 .with_context(|| format!("--vpm-package {}", p.display()))?,
         );
     }
@@ -1063,12 +1065,6 @@ pub fn migrate(opts: &MigrateOptions) -> Result<MigrationReport> {
     let mut assets_deduped = 0;
     if !opts.dry_run {
         let out_assets = project::assets_dir(&opts.output);
-        if out_assets.exists() {
-            bail!(
-                "{} already exists; refusing to overwrite an existing project",
-                out_assets.display()
-            );
-        }
         // The SDK2 prefab itself (and its .meta) is replaced by the migrated one.
         // Source files whose GUID a bundled package already provides are not copied (Unity would
         // otherwise see duplicate GUIDs and reassign one at random).
@@ -1114,7 +1110,6 @@ pub fn migrate(opts: &MigrateOptions) -> Result<MigrationReport> {
         )?;
     }
 
-    let _ = std::fs::remove_dir_all(&scratch);
     if !relinked_materials.is_empty() {
         next_steps.push(format!(
             "{} material(s) were re-pointed from locked shader copies to their original shader; open each once in the inspector so the shader's upgrade pass runs, and eyeball them.",
@@ -1235,6 +1230,55 @@ fn average_bone_length(scene: &Scene, root: i64, exclusions: &[i64]) -> f64 {
         0.0
     } else {
         total / count as f64
+    }
+}
+
+/// Refuse an output directory that holds a project, or that lies inside a tree being copied into it
+/// (the copy would go on finding its own output). Also in a dry run, whose point is to say whether
+/// the real one will work.
+fn check_output(opts: &MigrateOptions) -> Result<()> {
+    let out_assets = project::assets_dir(&opts.output);
+    if out_assets.exists() {
+        bail!(
+            "{} already exists; refusing to overwrite an existing project",
+            out_assets.display()
+        );
+    }
+    let output = std::path::absolute(&opts.output)
+        .with_context(|| format!("resolving {}", opts.output.display()))?;
+    // The output need not exist yet; its nearest ancestor that does settles where it is.
+    let resolved = output.ancestors().find_map(|a| a.canonicalize().ok());
+    let copied = std::iter::once(opts.source_project.join("Assets"));
+    for tree in copied.chain(opts.vpm_packages.iter().cloned()) {
+        if let Ok(tree) = tree.canonicalize()
+            && tree.is_dir()
+            && resolved.as_ref().is_some_and(|r| r.starts_with(&tree))
+        {
+            bail!(
+                "the output {} is inside {}, which is copied into it; choose another -o",
+                opts.output.display(),
+                tree.display()
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Where zipped packages are unpacked; removed however the migration ends.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = format!("avatar-migrate-{}-{n}", std::process::id());
+        Scratch(std::env::temp_dir().join(name))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

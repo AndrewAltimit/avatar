@@ -152,7 +152,8 @@ left alone; materials still on a shader with unresolvable includes are warned ab
 <out>/ProjectSettings/ProjectVersion.txt (<unity_version>)
 ```
 
-The output must not already contain `Assets/` (refuse-before-write); `--dry-run` plans and reports
+The output must not already contain `Assets/` or lie inside the source's `Assets/` or a bundled package
+(checked first, also in a dry run); `--dry-run` plans and reports
 without touching the filesystem. Generated GUIDs/fileIDs are deterministic (seeded from names).
 
 ## What the report tells you to do in Unity
