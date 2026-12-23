@@ -170,10 +170,13 @@ fn draws_large_pictures_and_large_textures() {
 /// edge is antialiased without making the picture transparent.
 #[test]
 fn textures_are_filtered_and_cutouts_antialiased() {
+    // Square, so that a pixel covers as many texels down as across. On a one-row texture the footprint
+    // is so anisotropic that the sampler reads the unfiltered level, and how even that comes out
+    // depends on the GPU.
     let stripes = Texture {
         width: 1024,
-        height: 1,
-        rgba: (0..1024u32)
+        height: 1024,
+        rgba: (0..1024 * 1024u32)
             .flat_map(|x| if x % 2 == 0 { [255; 4] } else { [0, 0, 0, 255] })
             .collect(),
     };
