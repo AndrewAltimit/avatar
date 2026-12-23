@@ -211,13 +211,7 @@ impl ExpressionParams {
             } else {
                 e.key("parameters");
                 for p in &self.parameters {
-                    e.item_str("name", &p.name);
-                    e.indented(|e| {
-                        e.kv_i64("valueType", p.value_type.raw());
-                        e.kv_i64("saved", p.saved as i64);
-                        e.kv_f32("defaultValue", p.default_value);
-                        e.kv_i64("networkSynced", p.synced as i64);
-                    });
+                    emit_expression_param_item(e, p);
                 }
             }
         });
@@ -350,34 +344,50 @@ impl ExpressionsMenu {
             } else {
                 e.key("controls");
                 for c in &self.controls {
-                    e.item_str("name", &c.name);
-                    e.indented(|e| {
-                        e.kv("icon", "{fileID: 0}");
-                        e.kv_i64("type", c.control_type);
-                        e.key("parameter");
-                        e.indented(|e| {
-                            match &c.parameter {
-                                Some(p) => e.kv_str("name", p),
-                                None => e.kv("name", "''"),
-                            };
-                        });
-                        e.kv_f32("value", c.value);
-                        e.kv_ref("subMenu", c.sub_menu.as_ref().unwrap_or(&ObjectRef::null()));
-                        if c.sub_parameters.is_empty() {
-                            e.kv("subParameters", "[]");
-                        } else {
-                            e.key("subParameters");
-                            for p in &c.sub_parameters {
-                                e.item_str("name", p);
-                            }
-                        }
-                        e.kv("labels", "[]");
-                    });
+                    emit_control_item(e, c);
                 }
             }
         });
         format!("{UNITY_PREAMBLE}{}", e.into_string())
     }
+}
+
+/// Emit one `parameters` element.
+pub(crate) fn emit_expression_param_item(e: &mut Emitter, p: &ExpressionParamSpec) {
+    e.item_str("name", &p.name);
+    e.indented(|e| {
+        e.kv_i64("valueType", p.value_type.raw());
+        e.kv_i64("saved", p.saved as i64);
+        e.kv_f32("defaultValue", p.default_value);
+        e.kv_i64("networkSynced", p.synced as i64);
+    });
+}
+
+/// Emit one `controls` element.
+pub(crate) fn emit_control_item(e: &mut Emitter, c: &MenuControlSpec) {
+    e.item_str("name", &c.name);
+    e.indented(|e| {
+        e.kv("icon", "{fileID: 0}");
+        e.kv_i64("type", c.control_type);
+        e.key("parameter");
+        e.indented(|e| {
+            match &c.parameter {
+                Some(p) => e.kv_str("name", p),
+                None => e.kv("name", "''"),
+            };
+        });
+        e.kv_f32("value", c.value);
+        e.kv_ref("subMenu", c.sub_menu.as_ref().unwrap_or(&ObjectRef::null()));
+        if c.sub_parameters.is_empty() {
+            e.kv("subParameters", "[]");
+        } else {
+            e.key("subParameters");
+            for p in &c.sub_parameters {
+                e.item_str("name", p);
+            }
+        }
+        e.kv("labels", "[]");
+    });
 }
 
 /// The shared `MonoBehaviour:` header fields both assets open with (through
