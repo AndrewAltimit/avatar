@@ -109,7 +109,7 @@ pub fn sdk3(args: &MigrateSdk3Args) -> Result<()> {
             .map(|x| x.trim().parse::<f64>())
             .collect::<std::result::Result<_, _>>()
             .context("--eye-angles expects four numbers U,D,L,R")?;
-        if v.len() != 4 {
+        if v.len() != 4 || !v.iter().all(|a| a.is_finite()) {
             bail!("--eye-angles expects four numbers U,D,L,R");
         }
         opts.eye_look_angles = EyeLookAngles {

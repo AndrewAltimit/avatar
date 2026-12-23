@@ -5,7 +5,7 @@
 //! and the fields are what stayed stable.
 
 use anyhow::{Context, Result};
-use avatar_unity_yaml::{Yaml, field_f64, field_i64, field_str};
+use avatar_unity_yaml::{Yaml, field_f64, field_i64, field_str, field_text, scalar_text};
 
 use crate::math::{Quat, Vec3};
 use crate::scene::{ANIMATOR, CAMERA, CAPSULE_COLLIDER, CLOTH, MONO_BEHAVIOUR, Scene, quat, vec3};
@@ -150,13 +150,12 @@ impl Sdk2Avatar {
                         .as_vec()
                         .map(|v| {
                             v.iter()
-                                .map(|s| s.as_str().unwrap_or("").to_string())
+                                .map(|s| scalar_text(s).unwrap_or_default())
                                 .collect()
                         })
                         .unwrap_or_default(),
-                    mouth_open_blendshape: field_str(b, "MouthOpenBlendShapeName")
-                        .unwrap_or("")
-                        .to_string(),
+                    mouth_open_blendshape: field_text(b, "MouthOpenBlendShapeName")
+                        .unwrap_or_default(),
                     portrait_camera_position_offset: vec3(&b["portraitCameraPositionOffset"]),
                     portrait_camera_rotation_offset: quat(&b["portraitCameraRotationOffset"]),
                     custom_standing_anims: asset_ref(&b["CustomStandingAnims"]),

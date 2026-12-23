@@ -99,6 +99,9 @@ impl VpmPackage {
             .as_str()
             .context("package.json has no name")?
             .to_string();
+        // It names the folder the package is installed to.
+        avatar_anim_gen::validate_bundle_name(&name)
+            .with_context(|| format!("the package name in {}", path.display()))?;
         let version = json["version"]
             .as_str()
             .context("package.json has no version")?
@@ -170,7 +173,10 @@ pub struct ShaderIndex {
 impl ShaderIndex {
     /// Index every `.shader` in `guid_index` (guid → path).
     pub fn add(&mut self, guid_index: &HashMap<String, PathBuf>) {
-        for (guid, path) in guid_index {
+        // In path order, so that of two shaders with one name the same one is always chosen.
+        let mut by_path: Vec<_> = guid_index.iter().collect();
+        by_path.sort_by_key(|(_, path)| *path);
+        for (guid, path) in by_path {
             if path.extension().is_none_or(|e| e != "shader") {
                 continue;
             }
@@ -418,5 +424,42 @@ mod tests {
             vec!["Mat/OptimizedShaders/Body-abc".to_string()]
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_package_name_cannot_leave_the_packages_folder() {
+        let dir = std::env::temp_dir().join(format!("avatar-vpm-name-{}", std::process::id()));
+        for (name, ok) in [
+            ("com.vrchat.x", true),
+            ("../../x", false),
+            ("..", false),
+            ("a/b", false),
+        ] {
+            fs::create_dir_all(&dir).unwrap();
+            let json = format!(r#"{{"name": "{name}", "version": "1.0.0"}}"#);
+            fs::write(dir.join("package.json"), json).unwrap();
+            assert_eq!(
+                VpmPackage::load(&dir, &dir.join("tmp")).is_ok(),
+                ok,
+                "{name}"
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn of_two_shaders_with_one_name_the_choice_is_stable() {
+        let dir = std::env::temp_dir().join(format!("avatar-shader-dup-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let mut index = HashMap::new();
+        for i in 0..12 {
+            let p = dir.join(format!("{i:02}.shader"));
+            fs::write(&p, "Shader \"Toon\" {}").unwrap();
+            index.insert(format!("guid{i}"), p);
+        }
+        let mut shaders = ShaderIndex::default();
+        shaders.add(&index);
+        assert_eq!(shaders.find("Toon").unwrap().0, "guid0");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }
