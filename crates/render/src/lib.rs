@@ -8,17 +8,22 @@
 //!
 //! Design notes:
 //! - Each mesh's world `transform` is baked into vertex positions/normals on the CPU and every mesh
-//!   is merged into a single vertex/index buffer drawn in one call. Per-mesh base colour rides along
+//!   is merged into a single vertex/index buffer drawn in one call per texture. Per-mesh base colour rides along
 //!   as a per-vertex attribute. This keeps the GPU side trivial (one uniform, one draw) at the cost
 //!   of a CPU transform pass — fine for a one-shot preview.
 //! - 4× MSAA, a depth buffer, a right-handed camera with reverse-free `0..1` clip depth (wgpu
 //!   convention, matching `glam::Mat4::perspective_rh`).
-//! - Each call spins up its own device; the preview is one-shot, not a render loop.
+//! - Each call spins up its own device; the preview is one-shot, not a render loop. Several views of
+//!   one scene go through [`render_views`], which uploads it once.
 
 use anyhow::{Context, Result};
 use glam::{Mat4, Vec3};
 
 mod gpu;
+mod mip;
+mod sheet;
+
+pub use sheet::contact_sheet;
 
 #[cfg(feature = "viewer")]
 mod viewer;
@@ -100,32 +105,64 @@ impl Camera {
         proj * view
     }
 
-    /// Frame an axis-aligned bounding box: orbit the camera to a 3/4 view that fits the box, with
-    /// near/far planes sized to the scene. `yaw`/`pitch` are in degrees around the box centre.
+    /// Frame an axis-aligned bounding box: orbit the camera to `yaw`/`pitch` (degrees) around its
+    /// centre, as near as it can be with the whole box in the picture, with near/far planes sized
+    /// to the box. Yaw 90 looks at the +Z side, yaw 0 at the +X side.
     pub fn frame_bounds(min: Vec3, max: Vec3, aspect: f32, yaw_deg: f32, pitch_deg: f32) -> Camera {
-        let center = (min + max) * 0.5;
-        let radius = ((max - min) * 0.5).length().max(1e-3);
-        let fov_y = 45.0_f32;
-        // Distance so the bounding sphere fits vertically (and horizontally via aspect).
-        let fit_v = radius / (fov_y.to_radians() * 0.5).tan();
-        let fov_x = 2.0 * ((fov_y.to_radians() * 0.5).tan() * aspect.max(1.0)).atan();
-        let fit_h = radius / (fov_x * 0.5).tan();
-        let dist = fit_v.max(fit_h) * 1.25 + radius;
+        Self::frame_orbit(min, max, aspect, &[yaw_deg], pitch_deg)[0]
+    }
 
-        let (yaw, pitch) = (yaw_deg.to_radians(), pitch_deg.to_radians());
-        let dir = Vec3::new(
-            yaw.cos() * pitch.cos(),
-            pitch.sin(),
-            yaw.sin() * pitch.cos(),
-        );
-        Camera {
-            eye: center + dir * dist,
-            target: center,
-            up: Vec3::Y,
-            fov_y_deg: fov_y,
-            znear: (dist - radius * 2.0).max(radius * 0.01),
-            zfar: dist + radius * 4.0,
+    /// [`frame_bounds`](Self::frame_bounds) for several yaws of one box, all from the same distance
+    /// so that the box keeps its size from one picture to the next.
+    pub fn frame_orbit(
+        min: Vec3,
+        max: Vec3,
+        aspect: f32,
+        yaws_deg: &[f32],
+        pitch_deg: f32,
+    ) -> Vec<Camera> {
+        const MARGIN: f32 = 1.08;
+        let fov_y = 45.0_f32;
+        let tan_y = (fov_y.to_radians() * 0.5).tan() / MARGIN;
+        let tan_x = tan_y * aspect.max(1e-4);
+        let center = (min + max) * 0.5;
+        let half = (max - min) * 0.5;
+        let radius = half.length().max(1e-3);
+        // Straight up or down has no "up" on screen.
+        let pitch = pitch_deg.clamp(-89.9, 89.9).to_radians();
+
+        let dirs: Vec<Vec3> = yaws_deg
+            .iter()
+            .map(|yaw| {
+                let yaw = yaw.to_radians();
+                Vec3::new(
+                    yaw.cos() * pitch.cos(),
+                    pitch.sin(),
+                    yaw.sin() * pitch.cos(),
+                )
+            })
+            .collect();
+        let mut dist = radius * 0.05;
+        for &dir in &dirs {
+            let right = Vec3::Y.cross(dir).normalize();
+            let up = dir.cross(right);
+            for corner in 0..8 {
+                let sign = |bit: u32| if corner & bit == 0 { -1.0 } else { 1.0 };
+                let c = half * Vec3::new(sign(1), sign(2), sign(4));
+                let across = (c.dot(right).abs() / tan_x).max(c.dot(up).abs() / tan_y);
+                dist = dist.max(c.dot(dir) + across);
+            }
         }
+        dirs.iter()
+            .map(|&dir| Camera {
+                eye: center + dir * dist,
+                target: center,
+                up: Vec3::Y,
+                fov_y_deg: fov_y,
+                znear: (dist - radius * 2.0).max(radius * 0.01),
+                zfar: dist + radius * 4.0,
+            })
+            .collect()
     }
 }
 
@@ -181,7 +218,26 @@ impl Scene {
 
 /// Render a scene to RGBA8 pixels (row-major, top-to-bottom, 4 bytes/pixel) at `width`×`height`.
 pub fn render_to_rgba(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
-    pollster::block_on(gpu::render(scene, width.max(1), height.max(1)))
+    render_views(scene, &[scene.camera], width, height).map(|mut views| views.remove(0))
+}
+
+/// [`render_to_rgba`] once per camera, in order; `scene.camera` is not used.
+pub fn render_views(
+    scene: &Scene,
+    cameras: &[Camera],
+    width: u32,
+    height: u32,
+) -> Result<Vec<Vec<u8>>> {
+    pollster::block_on(gpu::render(scene, cameras, width.max(1), height.max(1)))
+}
+
+/// Decode one sRGB channel (`0..=1`) to linear light, the space [`RenderMesh::color`] is in.
+pub fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 /// Write RGBA8 pixels (as returned by [`render_to_rgba`]) to a PNG file.
@@ -221,4 +277,48 @@ pub fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]>
         .into_iter()
         .map(|n| n.normalize_or_zero().into())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Largest |x| and |y| any corner of the box reaches in clip space (1 = the picture's edge).
+    fn extent(cam: &Camera, min: Vec3, max: Vec3, aspect: f32) -> f32 {
+        let vp = cam.view_proj(aspect);
+        (0..8)
+            .map(|i| {
+                let pick = |bit: u32, a, b| if i & bit == 0 { a } else { b };
+                let c = Vec3::new(
+                    pick(1, min.x, max.x),
+                    pick(2, min.y, max.y),
+                    pick(4, min.z, max.z),
+                );
+                let p = vp.project_point3(c);
+                assert!((0.0..=1.0).contains(&p.z), "inside near/far");
+                p.x.abs().max(p.y.abs())
+            })
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn framing_fills_the_picture_at_any_aspect() {
+        let (min, max) = (Vec3::new(-0.8, 0.0, -0.2), Vec3::new(0.8, 1.7, 0.2));
+        for aspect in [0.4, 1.0, 1.78] {
+            for (yaw, pitch) in [(35.0, 18.0), (90.0, 0.0), (0.0, 90.0)] {
+                let cam = Camera::frame_bounds(min, max, aspect, yaw, pitch);
+                let e = extent(&cam, min, max, aspect);
+                assert!((0.9..=1.0).contains(&e), "{aspect} {yaw} {pitch}: {e}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_orbit_keeps_its_distance() {
+        let (min, max) = (Vec3::new(-2.0, 0.0, -0.1), Vec3::new(2.0, 1.0, 0.1));
+        let cams = Camera::frame_orbit(min, max, 1.0, &[90.0, 0.0], 5.0);
+        let dist = |c: &Camera| c.eye.distance(c.target);
+        assert!((dist(&cams[0]) - dist(&cams[1])).abs() < 1e-4);
+        assert!(cams.iter().all(|c| extent(c, min, max, 1.0) <= 1.0));
+    }
 }

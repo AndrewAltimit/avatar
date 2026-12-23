@@ -1,12 +1,12 @@
 //! The wgpu offscreen pipeline. One uniform (camera + light), one merged vertex/index buffer, one
-//! draw, 4× MSAA + depth, read back to RGBA8. Targets the wgpu 29 API.
+//! draw per texture, 4× MSAA + depth, read back to RGBA8. Targets the wgpu 29 API.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use wgpu::util::DeviceExt;
 
-use crate::Scene;
+use crate::{Camera, Light, Scene};
 
 pub(crate) const SAMPLES: u32 = 4;
 const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
@@ -29,6 +29,46 @@ pub(crate) struct Globals {
     pub(crate) light_dir: [f32; 4],
     // rgb = light colour, a = ambient fraction.
     pub(crate) light_color: [f32; 4],
+    // xyz = camera position, w unused.
+    pub(crate) eye: [f32; 4],
+}
+
+impl Globals {
+    pub(crate) fn new(camera: &Camera, light: &Light, aspect: f32) -> Self {
+        let dir = light.direction.normalize_or(Vec3::NEG_Y);
+        let [r, g, b] = light.color;
+        Globals {
+            view_proj: camera.view_proj(aspect).to_cols_array_2d(),
+            light_dir: dir.extend(0.0).into(),
+            light_color: [r, g, b, light.ambient],
+            eye: camera.eye.extend(1.0).into(),
+        }
+    }
+}
+
+/// The downlevel limits, raised to what the adapter offers in texture size and buffer size: avatars
+/// ship 4K textures, and the downlevel 2048 is a validation panic for those.
+pub(crate) fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let offered = adapter.limits();
+    wgpu::Limits {
+        max_buffer_size: offered.max_buffer_size,
+        ..wgpu::Limits::downlevel_defaults().using_resolution(offered)
+    }
+}
+
+/// Trilinear + anisotropic: checks and stripes stay readable instead of shimmering at grazing angles.
+pub(crate) fn texture_sampler(device: &wgpu::Device) -> wgpu::Sampler {
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        label: Some("texture-sampler"),
+        address_mode_u: wgpu::AddressMode::Repeat,
+        address_mode_v: wgpu::AddressMode::Repeat,
+        address_mode_w: wgpu::AddressMode::Repeat,
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        mipmap_filter: wgpu::MipmapFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..Default::default()
+    })
 }
 
 /// One contiguous span of the index buffer that shares a texture (or `None` = the flat-colour /
@@ -52,8 +92,7 @@ pub(crate) fn build_geometry(scene: &Scene) -> (Vec<Vertex>, Vec<u32>, Vec<Batch
             crate::compute_normals(&m.positions, &m.indices)
         };
         let has_uv = m.uvs.len() == m.positions.len();
-        // Normals transform by the inverse-transpose of the upper 3×3.
-        let normal_mat = glam::Mat3::from_mat4(m.transform).inverse().transpose();
+        let normal_mat = normal_matrix(m.transform);
         let base = vertices.len() as u32;
         for (i, p) in m.positions.iter().enumerate() {
             let world = m.transform.transform_point3(Vec3::from(*p));
@@ -99,7 +138,20 @@ pub(crate) fn build_geometry(scene: &Scene) -> (Vec<Vertex>, Vec<u32>, Vec<Batch
     (vertices, indices, batches)
 }
 
-/// Upload one RGBA8 texture and return a view. A zero-sized or mismatched buffer falls back to a
+/// The inverse-transpose of the upper 3×3, up to a positive factor, as the signed cofactor matrix:
+/// unlike a true inverse it stays finite when an axis is scaled to zero (a flattened decal quad).
+fn normal_matrix(m: glam::Mat4) -> glam::Mat3 {
+    let m = glam::Mat3::from_mat4(m);
+    let sign = if m.determinant() < 0.0 { -1.0 } else { 1.0 };
+    glam::Mat3::from_cols(
+        m.y_axis.cross(m.z_axis) * sign,
+        m.z_axis.cross(m.x_axis) * sign,
+        m.x_axis.cross(m.y_axis) * sign,
+    )
+}
+
+/// Upload one RGBA8 texture with its mip chain and return a view. An image larger than the device
+/// takes starts at the first level that fits. A zero-sized or mismatched buffer falls back to a
 /// 1×1 magenta texel so a bad asset is visible rather than a validation error.
 pub(crate) fn upload_texture(
     device: &wgpu::Device,
@@ -114,43 +166,52 @@ pub(crate) fn upload_texture(
     } else {
         (1, 1, std::borrow::Cow::Owned(vec![255, 0, 255, 255]))
     };
+    let limit = device.limits().max_texture_dimension_2d;
+    let mut levels = crate::mip::chain(w, h, data);
+    let fits = levels.iter().position(|l| l.width.max(l.height) <= limit);
+    levels.drain(..fits.unwrap_or(levels.len() - 1));
+    let size = |l: &crate::mip::Level| wgpu::Extent3d {
+        width: l.width,
+        height: l.height,
+        depth_or_array_layers: 1,
+    };
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("scene-texture"),
-        size: wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
+        size: size(&levels[0]),
+        mip_level_count: levels.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: COLOR_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
-    queue.write_texture(
-        wgpu::TexelCopyTextureInfo {
-            texture: &tex,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        &data,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(w * 4),
-            rows_per_image: Some(h),
-        },
-        wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-    );
+    for (mip_level, l) in levels.iter().enumerate() {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: mip_level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &l.rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(l.width * 4),
+                rows_per_image: Some(l.height),
+            },
+            size(l),
+        );
+    }
     tex.create_view(&Default::default())
 }
 
-pub async fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
+/// Draw the scene once per camera, uploading it only once.
+pub async fn render(
+    scene: &Scene,
+    cameras: &[Camera],
+    width: u32,
+    height: u32,
+) -> Result<Vec<Vec<u8>>> {
     let instance = wgpu::Instance::default();
     let adapter = instance
         .request_adapter(&wgpu::RequestAdapterOptions {
@@ -165,13 +226,17 @@ pub async fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("avatar-render"),
             required_features: wgpu::Features::empty(),
-            required_limits: wgpu::Limits::downlevel_defaults(),
+            required_limits: device_limits(&adapter),
             memory_hints: wgpu::MemoryHints::Performance,
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             trace: wgpu::Trace::Off,
         })
         .await
         .context("requesting GPU device")?;
+    let limit = device.limits().max_texture_dimension_2d;
+    if width > limit || height > limit {
+        bail!("{width}x{height} is more than this GPU can draw (at most {limit} pixels a side)");
+    }
 
     let (vertices, indices, batches) = build_geometry(scene);
 
@@ -186,22 +251,11 @@ pub async fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
         usage: wgpu::BufferUsages::INDEX,
     });
 
-    let aspect = width as f32 / height as f32;
-    let ld = scene.light.direction.normalize_or(Vec3::NEG_Y);
-    let globals = Globals {
-        view_proj: scene.camera.view_proj(aspect).to_cols_array_2d(),
-        light_dir: [ld.x, ld.y, ld.z, 0.0],
-        light_color: [
-            scene.light.color[0],
-            scene.light.color[1],
-            scene.light.color[2],
-            scene.light.ambient,
-        ],
-    };
-    let ubuf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+    let ubuf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("globals"),
-        contents: bytemuck::bytes_of(&globals),
-        usage: wgpu::BufferUsages::UNIFORM,
+        size: std::mem::size_of::<Globals>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
     });
 
     let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -228,16 +282,7 @@ pub async fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
 
     // Texture bind group (group 1): one sampled texture + a shared sampler. Every batch — including
     // the untextured one (a 1×1 white texel) — binds one of these, so the shader path is uniform.
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("texture-sampler"),
-        address_mode_u: wgpu::AddressMode::Repeat,
-        address_mode_v: wgpu::AddressMode::Repeat,
-        address_mode_w: wgpu::AddressMode::Repeat,
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-        ..Default::default()
-    });
+    let sampler = texture_sampler(&device);
     let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: Some("texture-bgl"),
         entries: &[
@@ -293,53 +338,7 @@ pub async fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
         .collect();
     let scene_bgs: Vec<wgpu::BindGroup> = scene_views.iter().map(make_tex_bg).collect();
 
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("mesh-shader"),
-        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER)),
-    });
-    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some("pl"),
-        bind_group_layouts: &[Some(&bgl), Some(&tex_bgl)],
-        immediate_size: 0,
-    });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("mesh-pipeline"),
-        layout: Some(&layout),
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vs"),
-            buffers: &[wgpu::VertexBufferLayout {
-                array_stride: std::mem::size_of::<Vertex>() as u64,
-                step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2],
-            }],
-            compilation_options: Default::default(),
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fs"),
-            targets: &[Some(COLOR_FORMAT.into())],
-            compilation_options: Default::default(),
-        }),
-        primitive: wgpu::PrimitiveState {
-            topology: wgpu::PrimitiveTopology::TriangleList,
-            cull_mode: None, // imported meshes vary in winding; draw both faces
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: DEPTH_FORMAT,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: SAMPLES,
-            ..Default::default()
-        },
-        multiview_mask: None,
-        cache: None,
-    });
+    let pipeline = mesh_pipeline(&device, &[Some(&bgl), Some(&tex_bgl)], COLOR_FORMAT);
 
     // Targets: a multisampled colour texture resolved into a single-sample texture we copy from.
     let size = wgpu::Extent3d {
@@ -382,53 +381,6 @@ pub async fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
     let depth_view = depth.create_view(&Default::default());
 
     let bg = scene.background;
-    let mut encoder =
-        device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
-    {
-        let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("main-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &msaa_view,
-                resolve_target: Some(&resolve_view),
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: bg[0] as f64,
-                        g: bg[1] as f64,
-                        b: bg[2] as f64,
-                        a: bg[3] as f64,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        if !batches.is_empty() {
-            rp.set_pipeline(&pipeline);
-            rp.set_bind_group(0, &bind_group, &[]);
-            rp.set_vertex_buffer(0, vbuf.slice(..));
-            rp.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
-            for b in &batches {
-                let tex_bg = match b.texture.and_then(|i| scene_bgs.get(i)) {
-                    Some(bg) => bg,
-                    None => &white_bg,
-                };
-                rp.set_bind_group(1, tex_bg, &[]);
-                rp.draw_indexed(b.range.clone(), 0, 0..1);
-            }
-        }
-    }
-
     // Read back the resolved colour texture (bytes_per_row 256-aligned).
     let bpp = 4u32;
     let unpadded = width * bpp;
@@ -436,53 +388,167 @@ pub async fn render(scene: &Scene, width: u32, height: u32) -> Result<Vec<u8>> {
         unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT) * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let readback = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("readback"),
-        size: (padded * height) as u64,
+        size: padded as u64 * height as u64,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    encoder.copy_texture_to_buffer(
-        wgpu::TexelCopyTextureInfo {
-            texture: &resolve,
-            mip_level: 0,
-            origin: wgpu::Origin3d::ZERO,
-            aspect: wgpu::TextureAspect::All,
-        },
-        wgpu::TexelCopyBufferInfo {
-            buffer: &readback,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded),
-                rows_per_image: Some(height),
+    let mut images = Vec::with_capacity(cameras.len());
+    for camera in cameras {
+        let globals = Globals::new(camera, &scene.light, width as f32 / height as f32);
+        queue.write_buffer(&ubuf, 0, bytemuck::bytes_of(&globals));
+        let mut encoder =
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: None });
+        {
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("main-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &msaa_view,
+                    resolve_target: Some(&resolve_view),
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: bg[0] as f64,
+                            g: bg[1] as f64,
+                            b: bg[2] as f64,
+                            a: bg[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            if !batches.is_empty() {
+                rp.set_pipeline(&pipeline);
+                rp.set_bind_group(0, &bind_group, &[]);
+                rp.set_vertex_buffer(0, vbuf.slice(..));
+                rp.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                for b in &batches {
+                    let tex_bg = match b.texture.and_then(|i| scene_bgs.get(i)) {
+                        Some(bg) => bg,
+                        None => &white_bg,
+                    };
+                    rp.set_bind_group(1, tex_bg, &[]);
+                    rp.draw_indexed(b.range.clone(), 0, 0..1);
+                }
+            }
+        }
+
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &resolve,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
             },
-        },
-        size,
-    );
-    queue.submit(Some(encoder.finish()));
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: Some(height),
+                },
+            },
+            size,
+        );
+        queue.submit(Some(encoder.finish()));
 
-    let slice = readback.slice(..);
-    let (tx, rx) = std::sync::mpsc::channel();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        let _ = tx.send(r);
-    });
-    device
-        .poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        })
-        .context("polling for readback")?;
-    rx.recv()
-        .context("readback channel closed")?
-        .context("mapping readback buffer")?;
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .context("polling for readback")?;
+        rx.recv()
+            .context("readback channel closed")?
+            .context("mapping readback buffer")?;
 
-    let data = slice.get_mapped_range();
-    let mut rgba = Vec::with_capacity((width * height * bpp) as usize);
-    for row in 0..height {
-        let start = (row * padded) as usize;
-        rgba.extend_from_slice(&data[start..start + unpadded as usize]);
+        let data = slice.get_mapped_range();
+        let mut rgba = Vec::with_capacity(unpadded as usize * height as usize);
+        for row in 0..height {
+            let start = row as usize * padded as usize;
+            rgba.extend_from_slice(&data[start..start + unpadded as usize]);
+        }
+        drop(data);
+        readback.unmap();
+        images.push(rgba);
     }
-    drop(data);
-    readback.unmap();
-    Ok(rgba)
+    Ok(images)
+}
+
+/// The one draw pipeline, for the offscreen and the window target alike.
+pub(crate) fn mesh_pipeline(
+    device: &wgpu::Device,
+    bind_group_layouts: &[Option<&wgpu::BindGroupLayout>],
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("mesh-shader"),
+        source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER)),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("pl"),
+        bind_group_layouts,
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("mesh-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs"),
+            buffers: &[wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2],
+            }],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                // The shader's alpha is MSAA coverage; the target keeps the background's.
+                write_mask: wgpu::ColorWrites::COLOR,
+            })],
+            compilation_options: Default::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            cull_mode: None, // imported meshes vary in winding; draw both faces
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState {
+            count: SAMPLES,
+            alpha_to_coverage_enabled: true,
+            ..Default::default()
+        },
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 pub(crate) const SHADER: &str = r#"
@@ -490,6 +556,7 @@ struct Globals {
     view_proj: mat4x4<f32>,
     light_dir: vec4<f32>,
     light_color: vec4<f32>,
+    eye: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(1) @binding(0) var tex: texture_2d<f32>;
@@ -500,6 +567,7 @@ struct VsOut {
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) world: vec3<f32>,
 };
 
 @vertex
@@ -509,28 +577,38 @@ fn vs(@location(0) pos: vec3<f32>, @location(1) nrm: vec3<f32>, @location(2) col
     out.normal = nrm;
     out.color = col;
     out.uv = uv;
+    out.world = pos;
     return out;
 }
 
 @fragment
 fn fs(in: VsOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.normal);
-    // Light direction points the way light travels; surface→light is its negation.
-    let to_light = normalize(-g.light_dir.xyz);
-    let diffuse = max(dot(n, to_light), 0.0);
-    let ambient = g.light_color.a;
-    let shade = ambient + (1.0 - ambient) * diffuse;
     // Base colour = texture × vertex tint (the white default texture makes the untextured path a
     // pure tint).
-    let tex_col = textureSample(tex, samp, in.uv);
-    let base = tex_col * in.color;
-    // Alpha cutout: foliage / hair / decals are transparent PNGs drawn with an alpha-clip shader in
-    // Unity. Without this the transparent texels render as opaque (white) cards. 0.5 is the usual
-    // cutoff; opaque textures (alpha≈1 everywhere) are unaffected.
-    if (base.a < 0.5) {
+    let base = textureSample(tex, samp, in.uv) * in.color;
+    // Alpha cutout at 0.5: foliage / hair / decals are transparent PNGs drawn with an alpha-clip
+    // shader in Unity. The alpha is steepened to one pixel around the cutoff and becomes MSAA
+    // coverage, so the cut edge is antialiased like a geometric one.
+    let coverage = clamp((base.a - 0.5) / max(fwidth(base.a), 0.0001) + 0.5, 0.0, 1.0);
+    // The face normal towards the viewer (framebuffer y points down). The imported normal is turned
+    // to its side: both sides of a surface are lit, whatever the triangle winding.
+    let face = cross(dpdy(in.world), dpdx(in.world));
+    if (coverage <= 0.0) {
         discard;
     }
-    let lit = base.rgb * g.light_color.rgb * shade;
-    return vec4<f32>(lit, 1.0);
+    var n = in.normal;
+    if (dot(n, n) < 0.000001) {
+        n = face;
+    } else if (dot(n, face) < 0.0) {
+        n = -n;
+    }
+    n = n / max(length(n), 1e-20);
+    // Key light (wrapped a little past the terminator), a fill from the camera so that no view is
+    // all shadow, and an ambient that is brighter from above.
+    let key = max((dot(n, -g.light_dir.xyz) + 0.25) / 1.25, 0.0);
+    let fill = max(dot(n, normalize(g.eye.xyz - in.world)), 0.0);
+    let ambient = g.light_color.a;
+    let shade = ambient * (0.85 + 0.15 * n.y) + (1.0 - ambient) * (0.7 * key + 0.3 * fill);
+    return vec4<f32>(base.rgb * g.light_color.rgb * shade, coverage);
 }
 "#;
