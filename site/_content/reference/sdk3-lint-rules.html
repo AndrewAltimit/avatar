@@ -15,10 +15,11 @@
   <h2>Running it</h2>
   <div class="cli"><code>avatar lint path/to/UnityProject                  # report; exit 1 on errors
 avatar lint path/to/UnityProject --deny-warnings  # exit 1 on warnings too
-avatar lint path/to/UnityProject --deny VRC063    # treat one rule's findings as errors
-avatar lint path/to/UnityProject --allow VRC044=Assets/ShopHat  # drop a rule under one folder
-avatar lint path/to/UnityProject --format sarif -o lint.sarif   # GitHub code scanning
+avatar lint path/to/UnityProject --deny VRC063    # make one rule an error
+avatar lint path/to/UnityProject --allow VRC044=Assets/ShopHat
+avatar lint path/to/UnityProject --format sarif -o lint.sarif
 avatar lint path/to/UnityProject --json           # LintReport (avatar schema lint)</code></div>
+  <p><code>--allow</code> drops a rule's findings, everywhere or under one path; <code>--format sarif</code> is for GitHub code scanning.</p>
   <div class="pills">
     <span class="pill pill-error">error &middot; VRChat rejects it or the avatar breaks</span>
     <span class="pill pill-warn">warn &middot; likely a problem</span>
