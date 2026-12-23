@@ -32,6 +32,8 @@ wherever a GPU adapter (Vulkan/GL/Metal/DX) exists.
   `contact_sheet` tiles the results.
 - `render_to_rgba` returns `Err` when no GPU adapter is available or the picture is larger than the
   GPU can draw; the CLI surfaces that and the crate's smoke tests skip without an adapter.
+- Offscreen renders in one process share a wgpu instance and take turns: loading and unloading the
+  driver on several threads at once is suspected of crashing it.
 
 `glam` enters the CLI dependency graph for the first time here (the renderer is built on it),
 confined to the CLI's `render_scene`/`world` modules.
