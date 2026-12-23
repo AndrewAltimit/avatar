@@ -69,10 +69,10 @@
     <li>Objects are edited by FBX <strong>object id</strong> (skin/anim refs are by id, not name), so renames are safe.</li>
     <li>Bind comes from <code>TransformLink</code>/inverse-bind, never recomposed from <code>Lcl</code> + <code>PreRotation</code>.</li>
   </ul>
-  <div class="notice warn"><div class="notice-title">Known limit</div>
-    A rewritten <em>full skinned avatar</em> imported invisible in Unity 2022.3 (undiagnosed). Renames are
-    safe; treat any other written FBX destined for Unity as unverified, and prefer the Blender-script route
-    for geometry-level repairs. See <a href="reference/armature-repair.html">armature repair</a>.
+  <div class="hint">
+    A written FBX is the original file with only the edited attributes replaced. Written files load in
+    Autodesk's FBX SDK; the import into the Unity editor is still to be repeated, so keep the original
+    until you have looked. See <a href="reference/armature-repair.html">armature repair</a>.
   </div>
   <p>Crates: <code>avatar-fbx</code>, <code>avatar-armature</code>. See <code>docs/reference/armature-repair.md</code> and <code>docs/reference/rig-runtime.md</code>.</p>
 </section>

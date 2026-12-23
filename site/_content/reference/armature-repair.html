@@ -60,18 +60,16 @@ avatar armature fix   model.fbx -o fixed.fbx       # write the repaired FBX</cod
 <section class="doc-section" id="writer">
   <h2>The FBX writer</h2>
   <p>
-    <code>avatar-fbx</code>'s <code>FbxDocument</code> retains <code>fbxcel</code>'s mutable tree and
-    serializes via <code>Writer::write_tree</code> / <code>finalize</code>. It edits objects by FBX
-    <strong>object id</strong> &mdash; skin/anim refs are by id, not name &mdash; so renames are safe. One
-    known characteristic: <code>write_tree</code> re-emits arrays uncompressed, so a written FBX is larger
-    than the original but re-loads identically here.
+    <code>avatar-fbx</code>'s <code>FbxDocument</code> writes the original file back with only the edited
+    attributes replaced, so everything else survives: array compression, animation, embedded textures. It
+    edits objects by FBX <strong>object id</strong> &mdash; skin/anim refs are by id, not name &mdash; so
+    renames are safe.
   </p>
-  <div class="notice warn"><div class="notice-title">Open problem: rewritten skinned avatars import invisible in Unity 2022.3</div>
-    A full-avatar FBX (3 skinned meshes, 148 bones, blendshapes) rewritten by this writer re-loads fine in
-    these tools &mdash; same objects, geometry, skin, blendshapes &mdash; but imported <strong>invisible</strong>
-    in Unity 2022.3. Not yet diagnosed. Until it is, treat any written FBX destined for Unity as
-    <strong>unverified</strong>: keep the original, and prefer the texture-side route (<code>--uv-mask</code>)
-    or a Blender re-export for mesh edits.
+  <div class="notice warn"><div class="notice-title">FBX files written before December 2026</div>
+    Earlier versions wrote a wrong check code at the end of the file. Autodesk's FBX SDK, which Unity's
+    importer is built on, refuses such a file as corrupted. To repair one, save it again with any edit
+    command. Files written now load in FBX SDK 2020.2 and Blender; the import into the Unity editor itself
+    is still to be repeated, so look at the avatar there before replacing the original.
   </div>
   <div class="hint">
     The optional Unity acceptance CI job (<code>unity-acceptance.yml</code>) closes the loop for the

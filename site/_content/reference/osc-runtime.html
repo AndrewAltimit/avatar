@@ -28,8 +28,9 @@ avatar osc monitor                              # print every update VRChat broa
     reset-to-zero), and <code>/avatar/change</code>, split into a <strong>pure</strong> <code>codec</code>
     (encode/decode <code>rosc::OscMessage</code>, fully unit-tested) and a thin non-blocking
     <code>ParamClient</code> UDP transport (send to VRChat :9000, poll :9001). <code>query</code> parses an
-    avatar's OSCQuery config JSON (<code>AvatarConfig</code>: parameter names, OSC type tags, read/write
-    access) offline.
+    avatar's OSC config JSON (<code>AvatarConfig</code>: parameter names, OSC type tags, read/write
+    access) offline; <code>discover</code> (<code>avatar osc discover</code>) finds a running VRChat over
+    mDNS and reads its live parameters.
   </p>
   <div class="hint">
     This is distinct from the tracker OSC in <code>avatar_input::osc</code> &mdash; that carries

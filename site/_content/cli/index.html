@@ -134,8 +134,9 @@ avatar osc replay events.jsonl --controller FX.controller --timeline</code></div
       <tr><td><code>avatar osc monitor</code></td><td>Listen for the avatar parameters VRChat broadcasts and print each update.</td></tr>
       <tr><td><code>avatar osc capture -o log</code></td><td>Record the parameter stream and reduce it to a gesture/weight cross-tab &mdash; ground truth for "what does my controller deliver?". Also a standalone Windows-cross-compilable <code>avatar-gesture-capture</code> bin, OSCQuery-advertised.</td></tr>
       <tr><td><code>avatar osc replay &lt;events.jsonl&gt; --controller &lt;FX.controller&gt; [--layer N] [--timeline]</code></td><td>Simulate a <code>.controller</code> against a captured log offline: the state timeline the FX actually went through.</td></tr>
+      <tr><td><code>avatar osc discover [--json]</code></td><td>Find a running VRChat (or any OSCQuery service) on the network and list its live parameters.</td></tr>
       <tr><td><code>avatar osc change &lt;blueprint-id&gt;</code></td><td>Request VRChat switch avatars.</td></tr>
-      <tr><td><code>avatar osc query &lt;config.json&gt;</code></td><td>Parse an avatar's OSCQuery config offline: parameter names, OSC type tags, access.</td></tr>
+      <tr><td><code>avatar osc query &lt;config.json&gt;</code></td><td>Parse an avatar's OSC config offline: parameter names, OSC type tags, access.</td></tr>
       <tr><td><code>avatar osc gestures --seconds 10</code></td><td>Run the analog-gesture daemon (headless demo sweep; <code>--hz</code>/<code>--period</code> tunable).</td></tr>
     </tbody>
   </table>

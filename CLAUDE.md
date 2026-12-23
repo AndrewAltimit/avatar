@@ -30,12 +30,12 @@ VRChat upload step is not. For what's built and the roadmap, see [Status](#statu
 | [`docs/reference/unity-yaml-edit.md`](docs/reference/unity-yaml-edit.md) | `EditableUnityFile` / `avatar asset set`: surgical, round-trip-safe value **and structural** edits to an *existing* Unity asset by span-splicing raw text (fileIDs/refs/key-order/formatting preserved). |
 | [`docs/reference/migrate.md`](docs/reference/migrate.md) | `avatar-migrate` / `avatar migrate sdk3`: SDK2 → SDK3 migration — descriptor/PipelineManager retyped in place, DynamicBone → PhysBone by the SDK's own rules, Cloth → PhysBone skirt, subtree stripping, gesture overrides → FX layer, rig-derived eye look, output project layout, script references, limits. |
 | [`docs/reference/physbone.md`](docs/reference/physbone.md) | `avatar physbone list|set|split|stretch|flare|nudge`: inspect + retune a prefab's `VRCPhysBone`s in place (values, per-chain curves, split chains onto own components, stretch chain offsets for a longer skirt/tail, re-angle chains toward vertical) + the `avatar render --pose <prefab>` / `--stretch` previews. |
-| [`docs/reference/osc-runtime.md`](docs/reference/osc-runtime.md) | `avatar-osc`: VRChat OSC address space, codec, UDP client, OSCQuery avatar-config parsing; the analog-gesture daemon. |
+| [`docs/reference/osc-runtime.md`](docs/reference/osc-runtime.md) | `avatar-osc`: VRChat OSC address space, codec, UDP client, avatar OSC-config parsing, OSCQuery advertisement + discovery (not yet tried against a running VRChat); the analog-gesture daemon. |
 | [`docs/reference/unitypackage.md`](docs/reference/unitypackage.md) | `avatar-unitypackage`: reading the `.unitypackage` format, extracting to a Unity project tree, the avatar-in-world co-import testbed. |
 | [`docs/reference/render.md`](docs/reference/render.md) | `avatar-render` / `avatar render` + `avatar view`: offscreen wgpu preview pipeline, avatar rest-pose render (auto-upright), world-scene render, avatar-dropped-at-spawn-in-world, interactive winit viewer (orbit/zoom/walk) + limits. |
 | [`docs/reference/mcp.md`](docs/reference/mcp.md) | `avatar-mcp` / `avatar mcp serve`: the stdio MCP server exposing the read/diagnose tools to an agent host. |
 | [`docs/reference/testing.md`](docs/reference/testing.md) | The fixture corpus (`fixtures/`) + the `avatar-testkit` golden-snapshot harness: corpus layers, `golden::assert_json`/`redact_roots`, the `UPDATE_GOLDEN` workflow. |
-| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export + `ProjectChecker` lint/stats) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
+| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export + `ProjectChecker` lint/stats; Markdown export + before/after comparison in `site/js/report.js`) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
 | [`docs/tutorial.md`](docs/tutorial.md) | End-to-end CLI walkthrough (FBX → armature → lint → stats). |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | No-external-contributions policy, then the internal dev reference: build/test/lint, conventions, adding a lint rule or crate. |
 
@@ -117,7 +117,7 @@ cargo run -p avatar-cli -- <subcommand>
 # The docs site's in-browser analyzer (also built by CI on every Pages deploy):
 cargo build -p avatar-web-analyzer --target wasm32-unknown-unknown   # cheap wasm regression check
 wasm-pack build crates/web-analyzer --target web --release --out-dir ../../site/wasm
-python3 site/_gen.py    # regenerate site pages after editing site/_content/
+python3 site/_gen.py    # regenerate site pages after editing site/_content/ or rebuilding the wasm
 ```
 
 Install commit hooks with `scripts/install-hooks.sh` (uses the [pre-commit](https://pre-commit.com)
@@ -169,7 +169,7 @@ READMEs. What exists today, with its doc:
   chains onto own components, chain stretch for a longer skirt, chain re-angling so a skirt hugs the
   legs; `avatar render --pose <prefab>` draws the FBX in a prefab's pose to preview it)
   ([`physbone.md`](docs/reference/physbone.md)).
-- **OSC runtime (M5)** — `avatar osc send|input|monitor|capture|replay|change|query` + the
+- **OSC runtime (M5)** — `avatar osc send|input|monitor|capture|replay|discover|change|query` + the
   analog-gesture daemon `avatar osc gestures`; `capture` reduces VRChat's parameter stream to a
   gesture/weight cross-tab (also a standalone Windows-cross-compilable `avatar-gesture-capture`
   bin, OSCQuery-advertised); `replay` simulates a `.controller` against a captured log — the
@@ -192,10 +192,8 @@ READMEs. What exists today, with its doc:
 - **Runtime rig** — `mesh`/`pose`/`input` + `gltf`, the renderer-agnostic VR-spectator foundation
   ([`rig-runtime.md`](docs/reference/rig-runtime.md)).
 
-In flight: the OpenXR on-device input backend for the gesture daemon; OSCQuery **advertisement**
-(mDNS responder + HOST_INFO/tree HTTP) landed in `avatar_osc::oscquery` for the capture tools —
-full *browse/resolve* discovery is still open; running the generated Blender repair script under
-CI. See [`PLAN.md`](PLAN.md).
+In flight: the OpenXR on-device input backend for the gesture daemon; running the
+generated Blender repair script under CI. See [`PLAN.md`](PLAN.md).
 
 ## Gotchas
 

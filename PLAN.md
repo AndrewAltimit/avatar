@@ -76,8 +76,8 @@ Crate dirs are unprefixed; package names `avatar-<slug>`; lib names `avatar_<slu
 **Runtime**
 - `avatar-osc` — `rosc`-backed VRChat OSC parameter protocol: `/avatar/parameters/*`, `/input/*` axes
   & buttons (reset-to-zero), `/avatar/change`, split pure-codec + UDP `ParamClient`, plus offline
-  OSCQuery avatar-config (`AvatarConfig`) parsing. **[built: M5 — library + `avatar osc` CLI; live
-  OSCQuery discovery next]**
+  OSCQuery avatar-config (`AvatarConfig`) parsing. **[built: M5 — library + `avatar osc` CLI incl.
+  OSCQuery discovery; a check against a running VRChat is pending]**
 - `avatar-osc-gestures` — daemon mapping controller trigger analog → fractional gesture weights →
   OSC. The "Vive advanced controls" feature. Glam-free `AnalogSource` + pure `HandMapping` (deadzone)
   + change-detecting `GestureDaemon`; demo trigger sweep headless, OpenXR input backend on-device.
@@ -219,8 +219,8 @@ Locked to the `legend-of-legaia-re` style — see `CLAUDE.md`. Addition vs. Lega
   send|input|monitor|change|query`. The **analog-gesture daemon** `avatar-osc-gestures` (the "Vive
   advanced controls on any hardware" feature) maps a controller trigger → gesture + weight with a
   glam-free `AnalogSource`, a pure deadzoned `HandMapping`, and change-detected sends — driven by
-  `avatar osc gestures` (a synthetic demo sweep headless). Remaining: live OSCQuery (HTTP/mDNS)
-  discovery and the daemon's on-device OpenXR input backend. Behaviour:
+  `avatar osc gestures` (a synthetic demo sweep headless). OSCQuery
+  discovery (`avatar osc discover`) is in. Remaining: the daemon's on-device OpenXR input backend. Behaviour:
   `docs/reference/osc-runtime.md`.
 
 ### Performance stats (built) — `avatar stats`
