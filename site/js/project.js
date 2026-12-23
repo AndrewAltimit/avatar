@@ -1,7 +1,9 @@
 /* The Project checker page: drop a .unitypackage or a Unity project folder, get the CLI's
  * `avatar lint` + `avatar stats` reports. File reading and analysis happen in project-worker.js. */
 
-const V = (() => { try { return new URL(import.meta.url).search || ''; } catch (e) { return ''; } })();
+const V = new URL(import.meta.url).search;
+const { projectMarkdown, compareProjects, isProjectReport, metricValue, copyOrSave, saveFile } =
+  await import(new URL('./report.js' + V, import.meta.url).href);
 const $ = id => document.getElementById(id);
 
 function h(tag, attrs, ...children) {
@@ -151,7 +153,6 @@ function renderDiagnostics(lint) {
 
 function renderAvatar(avatar, open) {
   const worst = m => Math.max(RANK_ORDER.indexOf(m.pc), RANK_ORDER.indexOf(m.android));
-  const value = (m, v) => m.name === 'Texture Memory' ? `${(v / 1048576).toFixed(1)} MB` : fmt(v);
   const rows = [...avatar.stats].sort((a, b) => worst(b) - worst(a));
   return h('details', { class: 'pc-avatar', open },
     h('summary', {}, h('span', { class: 'pc-avatar-name' }, avatar.source),
@@ -161,10 +162,40 @@ function renderAvatar(avatar, open) {
       h('tbody', {}, rows.map(m => h('tr', {},
         h('td', {}, m.name),
         h('td', { class: 'an-num' }, m.value === m.android_value
-          ? value(m, m.value) : `${value(m, m.value)} / ${value(m, m.android_value)}`),
+          ? metricValue(m.name, m.value) : `${metricValue(m.name, m.value)} / ${metricValue(m.name, m.android_value)}`),
         h('td', {}, rankBadge(m.pc)), h('td', {}, rankBadge(m.android))))))),
     avatar.not_evaluated.length > 0 && h('p', { class: 'an-fineprint' },
       'Not measured, and could lower the in-game rank: ' + avatar.not_evaluated.join(', ') + '.'));
+}
+
+/** The section above the report: what changed since `baseline`. */
+function renderComparison(baseline, report, name, onClose) {
+  const diff = compareProjects(baseline, report);
+  const arrow = (from, to) => from === to ? rankBadge(to) : [rankBadge(from), ' → ', rankBadge(to)];
+  const problems = (title, items) => items.length > 0 && h('details', { class: 'pc-avatar', open: items.length <= 5 },
+    h('summary', {}, h('span', { class: 'pc-avatar-name' }, `${title}: ${fmt(items.length)}`)),
+    h('ul', { class: 'an-issues' }, groupByRule(items).map(renderRule)));
+  const moved = diff.avatars.filter(a => a.metrics.length || a.added);
+  const same = !diff.fixed.length && !diff.added.length && !moved.length && !diff.removedAvatars.length;
+  return h('section', { class: 'pc-compare', 'aria-labelledby': 'pc-compare-title' },
+    h('div', { class: 'pc-compare-head' },
+      h('h3', { id: 'pc-compare-title' }, 'Changes since ', name),
+      h('button', { type: 'button', class: 'an-btn an-btn-small', onclick: onClose }, 'Stop comparing')),
+    same && h('p', { class: 'an-fineprint' }, 'Nothing changed: the same problems and the same metrics.'),
+    problems('Fixed problems', diff.fixed), problems('New problems', diff.added),
+    moved.map(a => a.added
+      ? h('p', {}, 'New avatar: ', h('code', {}, a.source))
+      : h('div', { class: 'pc-avatar' },
+        h('div', { class: 'pc-compare-avatar' }, h('span', { class: 'pc-avatar-name' }, a.source),
+          h('span', {}, 'PC ', arrow(a.before.pc_overall, a.after.pc_overall)),
+          h('span', {}, 'Android ', arrow(a.before.android_overall, a.after.android_overall))),
+        h('div', { class: 'table-wrap' }, h('table', {},
+          h('thead', {}, h('tr', {}, ['Metric', 'Before', 'After', 'PC', 'Android'].map(t => h('th', {}, t)))),
+          h('tbody', {}, a.metrics.map(m => h('tr', {},
+            h('td', {}, m.name), h('td', { class: 'an-num' }, m.from),
+            h('td', { class: 'an-num ' + (m.better ? 'pc-better' : 'pc-worse') }, m.to),
+            h('td', {}, arrow(m.before.pc, m.after.pc)), h('td', {}, arrow(m.before.android, m.after.android))))))))),
+    diff.removedAvatars.length > 0 && h('p', {}, 'No longer there: ', diff.removedAvatars.join(', ')));
 }
 
 function renderReport(r) {
@@ -193,13 +224,17 @@ function renderReport(r) {
 function boot() {
   document.body.classList.add('an-page');
   const drop = $('pc-drop'), status = $('pc-status'), results = $('pc-results'), download = $('pc-download');
+  const markdown = $('pc-markdown'), compare = $('pc-compare'), baselineFile = $('pc-baseline');
+  const comparison = h('div', {});
   let worker = null, report = null, latest = 0;
+  let previous = null;  // the last finished check, to compare a re-check of the same project with
 
   function run(job, label) {
     latest++;
     worker?.terminate();  // A newer drop replaces a check still in progress.
     results.replaceChildren();
-    download.hidden = true;
+    comparison.replaceChildren();
+    download.hidden = markdown.hidden = compare.hidden = true;
     report = null;
     const current = worker = new Worker(new URL('./project-worker.js' + V, import.meta.url), { type: 'module' });
     const finish = text => { status.textContent = text; results.removeAttribute('aria-busy'); current.terminate(); };
@@ -209,13 +244,22 @@ function boot() {
       if (data.progress) { status.textContent = data.progress; return; }
       if (data.error) { finish('Could not check this: ' + data.error); return; }
       report = data.report;
-      results.replaceChildren(...renderReport(report));
-      download.hidden = false;
+      results.replaceChildren(comparison, ...renderReport(report));
+      download.hidden = markdown.hidden = compare.hidden = false;
+      if (previous?.label === label) showComparison(previous.report, 'the previous check');
+      previous = { label, report };
       finish(`Checked ${label}.`);
     };
     current.onerror = () => finish('The checker failed to load or ran out of memory. For a local preview, build the '
       + 'wasm bundle first (see site/README.md) and serve over http.');
     current.postMessage({ ...job, label });
+  }
+
+  function showComparison(baseline, name) {
+    comparison.replaceChildren(renderComparison(baseline, report, name, () => {
+      comparison.replaceChildren();
+      compare.focus();
+    }));
   }
 
   function check(files) {
@@ -246,9 +290,24 @@ function boot() {
     if (mine === latest) check(files);  // Otherwise something newer was dropped or picked meanwhile.
   });
   download.addEventListener('click', () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }));
-    h('a', { href: url, download: 'avatar-project-report.json' }).click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveFile('avatar-project-report.json', JSON.stringify(report, null, 2), 'application/json');
+  });
+  markdown.addEventListener('click', async () => {
+    status.textContent = await copyOrSave(projectMarkdown(report), 'avatar-project-report.md');
+  });
+  compare.addEventListener('click', () => baselineFile.click());
+  baselineFile.addEventListener('change', async () => {
+    const file = baselineFile.files[0], current = report;
+    baselineFile.value = '';
+    if (!file) return;
+    const baseline = await file.text().then(JSON.parse).catch(() => null);
+    if (report !== current) return;  // another check started meanwhile
+    if (!isProjectReport(baseline)) {
+      status.textContent = `${file.name} is not a report saved by this page.`;
+      return;
+    }
+    showComparison(baseline, file.name);
+    status.textContent = `Compared with ${file.name}.`;
   });
 }
 

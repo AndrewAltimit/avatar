@@ -6,6 +6,9 @@
 (function () {
   'use strict';
 
+  /* The generator's ?v= stamp, reused for the search index so a deploy never serves a stale one. */
+  const VERSION = document.currentScript?.src.match(/\?.*$/)?.[0] || '';
+
   /* ---------- TOC rail scroll-spy ---------- */
   function setupTocSpy() {
     const links = Array.from(document.querySelectorAll('.toc-list a'));
@@ -46,6 +49,7 @@
     btn.className = 'copy-btn';
     btn.type = 'button';
     btn.textContent = 'copy';
+    btn.setAttribute('aria-live', 'polite');
     btn.addEventListener('click', () => {
       const text = getText();
       const ok = () => {
@@ -91,7 +95,8 @@
 
     const fetchIndex = () => {
       if (index) return Promise.resolve(index);
-      const url = '../'.repeat(depth) + 'search-index.json';
+      const v = VERSION;
+      const url = '../'.repeat(depth) + 'search-index.json' + v;
       return fetch(url).then(r => r.ok ? r.json() : []).then(data => {
         index = data || [];
         return index;
@@ -101,34 +106,37 @@
     const escapeHtml = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     const escapeRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    const highlight = (text, query) => {
-      if (!query) return escapeHtml(text);
-      const re = new RegExp('(' + escapeRe(query) + ')', 'ig');
-      return escapeHtml(text).replace(/&lt;.*?&gt;/g, '').replace(re, '<mark>$1</mark>');
+    /* Marks every query word; escapes the pieces, so matching never sees markup. */
+    const highlight = (text, words) => {
+      if (!words.length) return escapeHtml(text);
+      const re = new RegExp('(' + words.map(escapeRe).join('|') + ')', 'ig');
+      return text.split(re).map((part, i) => i % 2 ? '<mark>' + escapeHtml(part) + '</mark>' : escapeHtml(part)).join('');
     };
 
-    const score = (entry, q) => {
-      const ql = q.toLowerCase();
-      const t = (entry.title || '').toLowerCase();
-      const sec = (entry.section || '').toLowerCase();
-      const sn = (entry.snippet || '').toLowerCase();
-      let s = 0;
-      if (t === ql) s += 100;
-      if (t.startsWith(ql)) s += 50;
-      if (t.includes(ql)) s += 30;
-      if (sec.includes(ql)) s += 20;
-      if (sn.includes(ql)) s += 10;
-      return s;
+    /* Every word must appear somewhere in the entry; title matches weigh most. */
+    const score = (entry, words) => {
+      const title = (entry.title || '').toLowerCase();
+      const section = (entry.section || '').toLowerCase();
+      const snippet = (entry.snippet || '').toLowerCase();
+      const phrase = words.join(' ');
+      let total = title === phrase ? 100 : title.startsWith(phrase) ? 50 : 0;
+      for (const w of words) {
+        const s = (title.includes(w) ? 30 : 0) + (section.includes(w) ? 20 : 0) + (snippet.includes(w) ? 10 : 0);
+        if (!s) return 0;
+        total += s;
+      }
+      return total;
     };
 
     const render = (q) => {
       results.innerHTML = '';
       const all = index || [];
-      if (!q) {
+      const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+      if (!words.length) {
         currentMatches = all.slice(0, 30);
       } else {
         currentMatches = all
-          .map(e => ({ e, s: score(e, q) }))
+          .map(e => ({ e, s: score(e, words) }))
           .filter(x => x.s > 0)
           .sort((a, b) => b.s - a.s)
           .slice(0, 30)
@@ -136,48 +144,58 @@
       }
       if (!currentMatches.length) {
         results.innerHTML = '<li class="search-empty">No matches.</li>';
+        input.removeAttribute('aria-activedescendant');
         return;
       }
       currentMatches.forEach((e, i) => {
         const li = document.createElement('li');
-        if (i === 0) li.classList.add('active');
+        li.id = 'search-result-' + i;
+        li.setAttribute('role', 'option');
         const hrefBase = e.href || '#';
         const href = '../'.repeat(depth) + hrefBase + (e.anchor ? '#' + e.anchor : '');
         const a = document.createElement('a');
         a.href = href;
+        a.tabIndex = -1;   /* arrow keys move through results; Tab stays on the field and Close */
         a.innerHTML =
           '<div>' +
             (e.section ? '<span class="res-section">' + escapeHtml(e.section) + '</span>' : '') +
-            '<span class="res-title">' + highlight(e.title || '', q) + '</span>' +
+            '<span class="res-title">' + highlight(e.title || '', words) + '</span>' +
           '</div>' +
-          (e.snippet ? '<div class="res-snippet">' + highlight(e.snippet, q) + '</div>' : '');
+          (e.snippet ? '<div class="res-snippet">' + highlight(e.snippet, words) + '</div>' : '');
         li.appendChild(a);
         results.appendChild(li);
       });
-      activeIdx = 0;
+      setActive(0);
+      results.scrollTop = 0;
     };
 
     const setActive = (i) => {
-      const items = Array.from(results.querySelectorAll('li'));
+      const items = Array.from(results.querySelectorAll('li[role=option]'));
       if (!items.length) return;
       i = Math.max(0, Math.min(items.length - 1, i));
-      items.forEach(li => li.classList.remove('active'));
-      items[i].classList.add('active');
+      items.forEach((li, j) => {
+        li.classList.toggle('active', j === i);
+        li.setAttribute('aria-selected', String(j === i));
+      });
+      input.setAttribute('aria-activedescendant', items[i].id);
       items[i].scrollIntoView({ block: 'nearest' });
       activeIdx = i;
     };
 
+    let returnFocus = null;
     const open = () => {
+      if (overlay.classList.contains('open')) return;
+      returnFocus = document.activeElement;
       overlay.classList.add('open');
       input.value = '';
+      input.focus();
       results.innerHTML = '<li class="search-empty">Loading index…</li>';
-      fetchIndex().then(() => {
-        render('');
-        setTimeout(() => input.focus(), 30);
-      });
+      fetchIndex().then(() => render(input.value.trim()));   /* may have been typed into meanwhile */
     };
     const close = () => {
+      if (!overlay.classList.contains('open')) return;
       overlay.classList.remove('open');
+      returnFocus?.focus?.({ preventScroll: true });
     };
 
     window.openSearch = open;
@@ -198,8 +216,18 @@
       else if (e.key === 'Enter')     {
         e.preventDefault();
         const items = Array.from(results.querySelectorAll('li a'));
-        if (items[activeIdx]) window.location.href = items[activeIdx].href;
+        if (items[activeIdx]) items[activeIdx].click();
       }
+    });
+
+    /* A result on this page only scrolls, so the overlay has to get out of the way. */
+    results.addEventListener('click', (e) => { if (e.target.closest('a')) close(); });
+
+    /* Keep Tab inside the dialog. */
+    overlay.addEventListener('keydown', (e) => {
+      if (e.key !== 'Tab') return;
+      e.preventDefault();
+      (document.activeElement === input && closeBtn ? closeBtn : input).focus();
     });
 
     document.addEventListener('keydown', (e) => {
