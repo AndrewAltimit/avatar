@@ -260,7 +260,7 @@ impl ParamSink for ParamClient {
     }
 }
 
-/// The analog-gesture daemon: a source + a mapping + the last frame sent (for change detection).
+/// The analog-gesture daemon: a source + a mapping + what VRChat last got (for change detection).
 pub struct GestureDaemon<S: AnalogSource> {
     source: S,
     config: GestureConfig,
@@ -295,10 +295,22 @@ impl<S: AnalogSource> GestureDaemon<S> {
     /// tick through `sink`. Returns what it sent (empty when nothing changed).
     pub fn tick(&mut self, sink: &impl ParamSink) -> Result<Vec<ParamUpdate>> {
         let state = self.source.poll();
-        let frame = self.config.resolve(&state);
+        let mut frame = self.config.resolve(&state);
         let updates = frame.updates_since(self.last.as_ref());
         for u in &updates {
             sink.emit(u.name, u.value)?;
+        }
+        // Remember a weight too close to be worth sending as the one that was sent, so that a slow
+        // movement adds up to a change.
+        if let Some(last) = &self.last {
+            for (hand, last, weight_name) in [
+                (&mut frame.left, &last.left, "GestureLeftWeight"),
+                (&mut frame.right, &last.right, "GestureRightWeight"),
+            ] {
+                if !updates.iter().any(|u| u.name == weight_name) {
+                    hand.weight = last.weight;
+                }
+            }
         }
         self.last = Some(frame);
         Ok(updates)
@@ -411,6 +423,34 @@ mod tests {
             .run_for(&Broken, Duration::from_millis(1), Duration::MAX)
             .unwrap_err();
         assert_eq!(err.to_string(), "stop here");
+    }
+
+    /// A trigger moving less than the change threshold per tick must still arrive.
+    #[test]
+    fn slow_movement_is_not_lost() {
+        struct Last(RefCell<f32>);
+        impl ParamSink for Last {
+            fn emit(&self, name: &str, value: ParamValue) -> Result<()> {
+                if let ("GestureLeftWeight", ParamValue::Float(w)) = (name, value) {
+                    *self.0.borrow_mut() = w;
+                }
+                Ok(())
+            }
+        }
+        let frames: Vec<AnalogState> = (0..=2000)
+            .map(|i| AnalogState {
+                left: trig(0.5 + i as f32 * 0.00005),
+                right: trig(0.0),
+            })
+            .collect();
+        let expected = GestureConfig::default().resolve(&frames[2000]).left.weight;
+        let sink = Last(RefCell::new(0.0));
+        let mut daemon = GestureDaemon::new(ScriptedSource::new(frames));
+        for _ in 0..=2000 {
+            daemon.tick(&sink).unwrap();
+        }
+        let sent = *sink.0.borrow();
+        assert!((sent - expected).abs() < 0.001, "{sent} vs {expected}");
     }
 
     fn trig(t: f32) -> HandInput {
