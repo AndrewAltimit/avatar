@@ -186,7 +186,8 @@ Locked to the `legend-of-legaia-re` style — see `CLAUDE.md`. Addition vs. Lega
   slots but none wired). M2 gaps closed. Since extended again: **animation-clip rules** (`VRC046`–`VRC049`: missing/absent
   state motions, FX-layer transform/muscle curves, empty clips), the **viseme↔source-FBX morph-channel
   cross-check** (`VRC039`, the first cross-layer rule), and a **hygiene/Android group** (`VRC060`
-  missing scripts, `VRC061` non-mobile shaders). Next: contacts.
+  missing scripts, `VRC061` non-mobile shaders), then `VRC054`–`VRC059` hard limits and
+  contacts, `VRC065`/`VRC066` dropped components, and `VRC070` parameter drivers.
 - **M3 — Armature repair.** ✅ `avatar armature fix <model.fbx>` plans repairs and (with `-o`) writes
   a corrected binary FBX via `avatar-fbx`'s `FbxDocument`. The one native repair is canonical
   humanoid bone **renames** (id-safe; what makes Unity auto-map). Mis-wired parent **topology** and

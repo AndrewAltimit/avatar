@@ -21,7 +21,7 @@ VRChat upload step is not. For what's built and the roadmap, see [Status](#statu
 | [`docs/README.md`](docs/README.md) | Index of the `docs/` directory. |
 | [`docs/overview.md`](docs/overview.md) | The layered architecture in brief, with external references. |
 | [`docs/reference/humanoid-bones.md`](docs/reference/humanoid-bones.md) | Unity humanoid bones + VRChat rig requirements. |
-| [`docs/reference/sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md) | Every `avatar lint` rule (`VRC001`–`VRC064`) + encodings. |
+| [`docs/reference/sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md) | Every `avatar lint` rule (`VRC001`–`VRC070`) + encodings. |
 | [`docs/reference/unity-asset.md`](docs/reference/unity-asset.md) | `avatar-unity-asset`: the typed AnimatorController (`.controller`) + AnimationClip (`.anim`) readers the controller/clip lint rules consume. |
 | [`docs/reference/armature-repair.md`](docs/reference/armature-repair.md) | What `avatar armature fix` repairs, and the FBX writer. |
 | [`docs/reference/rig-runtime.md`](docs/reference/rig-runtime.md) | Runtime rig layer: skin/bind extraction, posing + bone-matrix palette, two-bone IK, tracker input. |
@@ -132,7 +132,7 @@ The roadmap of record (what each milestone covers, decisions, risks) is [`PLAN.m
 per-subsystem behaviour is in the [documentation map](#documentation-map) above and the per-crate
 READMEs. What exists today, with its doc:
 
-- **Diagnose / lint** — `avatar lint <project>` (SDK3 rules `VRC001`–`VRC064`, incl. animation-clip
+- **Diagnose / lint** — `avatar lint <project>` (SDK3 rules `VRC001`–`VRC070`, incl. animation-clip
   contents, the viseme↔source-FBX cross-check, and Android/hygiene checks;
   [`sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md)); `avatar stats` offline VRChat
   performance ranking ([`performance-stats.md`](docs/reference/performance-stats.md)); `avatar
@@ -204,6 +204,8 @@ generated Blender repair script under CI. See [`PLAN.md`](PLAN.md).
   A new rule that reads a file must take the `source`.
 - **`FbxDocument` decodes every array (seconds on a real avatar); `FbxScene` skips them.** Don't load a
   document unless you need geometry or write-back, and don't expect array payloads on a scene.
+- **Every lint rule must be in `avatar_lint::RULES` and in the table in `sdk3-lint-rules.md`**; a test
+  compares them. The site's copy of the table (`site/_content/reference/`) is by hand.
 - **Report paths always use `/`** (`avatar_unity_yaml::relative`), and archive paths containing `:` are
   refused: `PathBuf::push("C:")` *replaces* the path on Windows.
 - **Unity GUIDs in test fixtures must contain letters.** A GUID is 32 hex chars; an all-digit

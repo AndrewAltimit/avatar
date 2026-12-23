@@ -115,13 +115,15 @@ You can point it at the project root or any path inside it — it discovers the 
 reports the Unity version and avatar SDK version, asset counts (Expression Parameters, menus,
 descriptors, animator controllers, packages), then the diagnostics: each is tagged `[X]` error,
 `[!]` warn, or `[i]` info, with the `VRCNNN` rule code, the offending file, and a fix hint. The
-command exits non-zero when there are errors (or, with `--deny-warnings`, any warnings).
+command exits non-zero when there are errors (or, with `--deny-warnings`, any warnings). `--allow CODE[=PATH]` and `--deny CODE` tune single rules, and
+`--format sarif` feeds GitHub code scanning
+([details](reference/sdk3-lint-rules.md#choosing-what-fails-a-build)).
 
 What it covers: the Expression Parameters sync budget and duplicates, menu size and dangling
 parameter references, the VRC Avatar Descriptor parsed from prefabs/scenes (expression / playable-
 layer references resolved via a guid→path `.meta` index, viseme lip-sync, eye-look), animator-
 controller contents (parameter references, default states, Write Defaults consistency), and
-project/VPM info. Every rule code (`VRC001`–`VRC064`) and its encoding is in
+project/VPM info. Every rule code (`VRC001`–`VRC070`) and its encoding is in
 [`reference/sdk3-lint-rules.md`](reference/sdk3-lint-rules.md).
 
 ## 5. Estimate performance — `avatar stats`

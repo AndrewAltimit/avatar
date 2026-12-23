@@ -41,7 +41,7 @@ emits; the generation tools (`avatar_gen_*`) return the generated YAML (and `.me
 | Tool | Input | Returns |
 |------|-------|---------|
 | `avatar_describe` | `path` (FBX, project, **or** `.unitypackage`) | Consolidated `DescribeReport` — best first call |
-| `avatar_lint` | `path` (project **or** `.unitypackage`) | `LintReport` (VRC001–VRC064 diagnostics) |
+| `avatar_lint` | `path` (project **or** `.unitypackage`) | `LintReport` (VRC001–VRC070 diagnostics) |
 | `avatar_stats` | `path` (FBX, project, **or** `.unitypackage`) | `PerfReport` (FBX) or `PerfReport[]` (project avatars) |
 | `avatar_armature_check` | `path` (FBX) | `ArmatureReport` (humanoid-bone mapping + flags) |
 | `avatar_fbx_inspect` | `path` (FBX) | `InspectSummary` (structure counts + unit/orientation flags) |
