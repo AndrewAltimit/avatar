@@ -148,7 +148,8 @@ READMEs. What exists today, with its doc:
 - **Generate (M4)** — `avatar anim-gen clip|blendtree|controller|params|menu`: Unity-YAML `.anim`,
   a full FX `AnimatorController`, and VRC expression parameters/menu assets, deterministic fileIDs;
   plus the composites **`avatar toggle`** — the full ten-file toggle bundle (clips + two-state FX
-  controller + params + menu + guid-pinning `.meta`s) — and **`avatar anim-gen puppet`** — graft a
+  controller + params + menu + guid-pinning `.meta`s), or with `--controller FX [--parameters P]
+  [--menu M]` the toggle added to the avatar's existing assets (preview unless `--force`) — and **`avatar anim-gen puppet`** — graft a
   radial-puppet dial (gated blend-tree layer + float param + menu control) into an existing
   controller/params/menu by span-splice ([`anim-gen.md`](docs/reference/anim-gen.md)).
 - **Edit** — `avatar asset set` / `avatar_unity_yaml::EditableUnityFile`: surgical, round-trip-safe
@@ -217,6 +218,7 @@ generated Blender repair script under CI. See [`PLAN.md`](PLAN.md).
   belongs, and the FBX SDK (Unity) rejects the file as corrupted, while everything here still reads it.
   `FbxDocument::to_bytes` patches the original bytes instead
   ([`armature-repair.md`](docs/reference/armature-repair.md)).
+- **A clip referenced only by GUID needs fileID `7400000`** (`avatar_anim_gen::CLIP_MAIN_FILE_ID`).
 - **SDK3 script references are DLL class hashes, not `11500000`.** Every SDK3 runtime class lives in
   a DLL, so `m_Script` is `{fileID: <MD4 class hash>, guid: <dll guid>, type: 3}` —
   `avatar_unity_yaml::script_file_id(namespace, class)` derives the hash (test-pinned against the

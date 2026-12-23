@@ -212,6 +212,8 @@ Locked to the `legend-of-legaia-re` style — see `CLAUDE.md`. Addition vs. Lega
   (On/Off clips + two-state FX controller + params + menu + guid-pinning `.meta` sidecars — the
   end-to-end authoring loop), all also exposed as non-writing MCP tools (`avatar_gen_*`). The typed
   `AnimationClip` reader landed in `avatar-unity-asset` (feeding lint's clip rules `VRC046`–`VRC049`).
+  `avatar toggle --controller` adds a toggle to an avatar's existing FX/params/menu; an in-editor check
+  is outstanding.
   Remaining: typed material/scene in `avatar-unity-asset`. Behaviour: `docs/reference/anim-gen.md`.
 - **M5 — OSC runtime.** 🟡 *Library + CLI landed.* `avatar-osc` implements VRChat's OSC parameter
   protocol (`/avatar/parameters`, `/input`, `/avatar/change`) as a pure codec + non-blocking UDP

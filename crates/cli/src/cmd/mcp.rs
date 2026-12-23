@@ -167,8 +167,8 @@ pub fn build_server() -> Server {
                         vec![avatar_anim_gen::Keyframe::flat(0.0, 1.0)],
                     ));
                 }
-                let mut ids = avatar_anim_gen::IdGen::new(name);
-                let clip_id = ids.alloc();
+                // What `avatar_gen_controller` and Unity's own references to a clip expect.
+                let clip_id = avatar_anim_gen::CLIP_MAIN_FILE_ID;
                 Ok(json!({
                     "clip_file_id": clip_id,
                     "suggested_file_name": format!("{name}.anim"),

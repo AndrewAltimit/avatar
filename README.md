@@ -96,6 +96,7 @@ cargo run -p avatar-cli -- anim-gen controller --name FX --clip <guid>@0.0 --cli
 cargo run -p avatar-cli -- anim-gen params --param Hat:bool --param Dim:float:0.5:local -o Params.asset  # VRCExpressionParameters
 cargo run -p avatar-cli -- anim-gen menu --toggle Hat:Hat --radial Dim:Dim -o Menu.asset      # VRCExpressionsMenu
 cargo run -p avatar-cli -- toggle --name Hat --toggle Armature/Head/Hat -o HatBundle/  # full toggle bundle: clips+FX+params+menu (+.metas)
+cargo run -p avatar-cli -- toggle --name Hat --toggle Armature/Head/Hat --controller FX.controller --parameters Params.asset --menu Menu.asset  # add it to the avatar's own assets (--force to write)
 cargo run -p avatar-cli -- migrate sdk3 <extracted-sdk2-project> -o out/ --name MyAvatar --drop-cloth --eyes Eye_L,Eye_R  # SDK2 avatar -> SDK3 project
 cargo run -p avatar-cli -- physbone list Avatar.prefab                                     # every VRCPhysBone: chains + tuning
 cargo run -p avatar-cli -- physbone set Avatar.prefab Hair --pull 0.3 --spring-curve "0:1,1:0.5" -o Avatar.prefab --force
