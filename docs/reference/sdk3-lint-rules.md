@@ -60,6 +60,41 @@ Descriptor, `VRC04x` animator controllers + animation clips, `VRC05x` PhysBones 
 | `VRC066` | info | Components VRChat disables on Android/Quest avatars: cameras, lights, audio sources, cloth, rigidbodies, colliders, joints | [Quest limits](https://creators.vrchat.com/platforms/android/quest-content-limitations/#components) |
 | `VRC070` | warn | An **Avatar Parameter Driver** writes to a built-in parameter, or copies from one. VRChat documents both as not working | [parameter driver](https://creators.vrchat.com/avatars/state-behaviors/#avatar-parameter-driver) |
 
+## Choosing what fails a build
+
+`avatar lint` exits 1 if it reports any error, and 0 otherwise. These change what counts:
+
+| Option | Effect |
+|--------|--------|
+| `--deny-warnings` | Any remaining warning fails too. |
+| `--deny VRC021` | Report this rule's findings as errors. |
+| `--allow VRC044` | Drop this rule's findings. |
+| `--allow VRC044=Assets/ShopHat` | Drop them for one project-relative file or folder, e.g. an asset you bought and won't edit. |
+
+`--deny` and `--allow` can be repeated or take a comma-separated list. A code that doesn't exist is an
+error, so a typo can't silently disable a check. The text report ends with how many findings were
+allowed. `VRC063` (unreadable file) is worth denying in CI, since it means part of the project was
+not checked.
+
+`--format sarif` writes [SARIF 2.1.0](https://docs.oasis-open.org/sarif/sarif/v2.1.0/sarif-v2.1.0.html),
+which GitHub code scanning turns into annotations. Paths are relative to the directory the command
+runs in, so run it from the repository root:
+
+```yaml
+permissions:
+  security-events: write
+steps:
+  - uses: actions/checkout@v4
+  - run: avatar lint UnityProject --format sarif -o lint.sarif
+  - uses: github/codeql-action/upload-sarif@v3
+    if: always()   # the lint step fails when there are errors
+    with:
+      sarif_file: lint.sarif
+```
+
+SARIF needs a line and most findings concern a whole asset, so they all point at line 1. A finding
+with no file points at the project's VPM manifest; one inside a `.unitypackage` points at the package.
+
 ## How assets are identified
 
 VRChat assets are recognized **structurally** (an Expression Parameters asset has a `parameters`
