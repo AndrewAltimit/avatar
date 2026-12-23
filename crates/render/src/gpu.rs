@@ -564,7 +564,8 @@ struct Globals {
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) normal: vec3<f32>,
+    // Centroid: at a triangle's edge the pixel centre can lie outside it, where the normal is anything.
+    @location(0) @interpolate(perspective, centroid) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) uv: vec2<f32>,
     @location(3) world: vec3<f32>,

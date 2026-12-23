@@ -37,6 +37,7 @@ how control-point-keyed skin weights reattach after triangulation.
   works when the mesh bind transform is identity (true on Mixamo, false in general).
 - **Local-bind = `bind_world[parent]⁻¹ · bind_world[b]`**; FK is `world[b] = world[parent] ·
   local[b]`; the **palette** is `world[b] · inverse_bind[b]`.
+- **Euler order:** FBX's default `XYZ` turns about X first: `Rz · Ry · Rx`, glam's `EulerRot::ZYX`.
 - **Matrix convention:** FBX stores 16 row-major doubles; glam is column-major. The same 16 floats
   fed to `Mat4::from_cols_array` give glam's column-vector form of the identical transform — **no
   transpose** (`mat4_from_fbx`). glTF importers store glam's `to_cols_array()`, which round-trips
@@ -61,7 +62,7 @@ let skin = posed.build_vertex_skin(&mesh);                       // joints[4]+we
 
 `palette_cols` returns raw `[f32;16]` so the consuming renderer isn't coupled to this crate's `glam`
 version. GPU skinning does the weighted matrix-sum in a vertex shader; `cpu_skin` does the same on
-the CPU for tests/headless.
+the CPU for tests/headless (`cpu_skin_normals` for normals).
 
 **Posing raw control points (untrusted binds).** When the per-cluster bind `Transform`s can't be
 trusted (converted avatars — see [render.md](render.md)), a pose can still be applied to the raw
@@ -86,7 +87,8 @@ trackers). `TrackerSource::poll()` is the backend seam:
 - `MockSource` — deterministic scripted frames (tests, headless dev).
 - `osc::OscSource` (feature `osc`) — real UDP/OSC backend; transform-oriented addresses
   (`/tracking/hmd`, `/tracking/controller/{left,right}`, `/tracking/tracker/<n>`), **not** VRChat
-  `/avatar/parameters/*`. The message→state decode (`apply_message`) is a pure, unit-tested function.
+  `/avatar/parameters/*`. An all-zero rotation (an untracked device) reads as identity and a non-finite
+  pose is dropped. The message→state decode (`apply_message`) is a pure, unit-tested function.
 - **OpenXR** — the intended on-device backend; it implements the same `TrackerSource` and drops in
   without touching the viewport. Left for hardware work (needs the OpenXR loader + a headset, neither
   verifiable headless).

@@ -62,4 +62,4 @@ fbxcel = { version = "0.9", features = ["tree", "writer"] }
 # Exports a fixture project as an in-memory `.unitypackage`.
 flate2.workspace = true
 tar.workspace = true
-avatar-testkit = { path = "../testkit" }
+avatar-testkit = { path = "../testkit", features = ["fbx"] }

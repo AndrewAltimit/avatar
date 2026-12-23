@@ -249,6 +249,8 @@ see [`reference/physbone.md`](reference/physbone.md).
 
 ```sh
 avatar render --avatar model.fbx -o preview.png                       # rest pose, auto-upright
+avatar render --avatar model.fbx --views front,left,back,three-quarter -o sheet.png    # one sheet
+avatar render --avatar model.fbx --frame head --yaw 90 --blendshape vrc.v_aa:100 -o aa.png  # a viseme
 avatar render --avatar model.fbx --world world/Assets/Scene.unity -o in-world.png  # at the spawn
 avatar render --avatar model.fbx --pose out/Assets/MyAvatar.prefab -o posed.png    # in a prefab's pose
 avatar view   --avatar model.fbx --world world/Assets/Scene.unity     # interactive orbit/zoom/walk
