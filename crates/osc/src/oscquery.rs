@@ -8,8 +8,8 @@
 //! whenever the port is taken or the client is routing to discovered services, so the capture
 //! tools advertise themselves instead of guessing.
 //!
-//! Scope: same-host VRChat (the advertised address is `127.0.0.1`), advertise-only (we do not
-//! browse or resolve other services beyond noting VRChat's own announcements as a diagnostic).
+//! Scope: same-host VRChat (the advertised address is `127.0.0.1`), advertise-only apart from
+//! noting VRChat's own announcements as a diagnostic; [`crate::discover`] finds other services.
 //! The DNS packets are hand-built and hand-parsed like every other format in this repo — the
 //! subset mDNS needs is a 12-byte header plus labelled names, and the responder answers exactly
 //! one question: `PTR _oscjson._tcp.local`.
@@ -24,10 +24,10 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 
 /// The mDNS multicast group / port.
-const MDNS_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
-const MDNS_PORT: u16 = 5353;
+pub(crate) const MDNS_ADDR: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
+pub(crate) const MDNS_PORT: u16 = 5353;
 /// The service type VRChat browses for.
-const SERVICE: &str = "_oscjson._tcp.local";
+pub(crate) const SERVICE: &str = "_oscjson._tcp.local";
 
 /// A running advertisement: an HTTP responder answering the OSCQuery handshake and an mDNS
 /// responder answering (and periodically announcing) the service record. Dropping it stops both.
@@ -43,10 +43,7 @@ impl OscQueryAdvertiser {
     /// Start advertising `name` (sanitized to DNS-label characters) as an OSCQuery service whose
     /// OSC endpoint is `127.0.0.1:<osc_port>`.
     pub fn start(name: &str, osc_port: u16) -> Result<OscQueryAdvertiser> {
-        let name: String = name
-            .chars()
-            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-            .collect();
+        let name = service_label(name);
         let http = TcpListener::bind(("127.0.0.1", 0)).context("binding OSCQuery HTTP socket")?;
         let http_port = http.local_addr().context("HTTP local addr")?.port();
         http.set_nonblocking(true)
@@ -131,6 +128,16 @@ impl Drop for OscQueryAdvertiser {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
     }
+}
+
+/// `name` as a single DNS label: ASCII letters, digits and dashes, 1 to 63 of them.
+fn service_label(name: &str) -> String {
+    let label: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .take(63)
+        .collect();
+    if label.is_empty() { "-".into() } else { label }
 }
 
 /// How long one HTTP client may take to deliver its request. Connections are served one at a time,
@@ -221,7 +228,7 @@ fn tree_json(name: &str) -> String {
 
 /// Build the mDNS socket: port 5353, address reuse (the OS resolver usually shares it),
 /// multicast membership, non-blocking.
-fn mdns_socket() -> Result<UdpSocket> {
+pub(crate) fn mdns_socket() -> Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))
         .context("creating mDNS socket")?;
@@ -240,7 +247,7 @@ fn mdns_socket() -> Result<UdpSocket> {
 // ---- DNS wire helpers (the subset mDNS needs) ----------------------------------------------
 
 /// Append a DNS name (dot-separated labels, uncompressed).
-fn put_name(out: &mut Vec<u8>, name: &str) {
+pub(crate) fn put_name(out: &mut Vec<u8>, name: &str) {
     for label in name.split('.') {
         out.push(label.len() as u8);
         out.extend_from_slice(label.as_bytes());
@@ -249,7 +256,7 @@ fn put_name(out: &mut Vec<u8>, name: &str) {
 }
 
 /// Append one resource record.
-fn put_record(
+pub(crate) fn put_record(
     out: &mut Vec<u8>,
     name: &str,
     rtype: u16,
@@ -268,7 +275,7 @@ fn put_record(
 
 /// The full announcement/response: PTR (service → instance), SRV (instance → host:port),
 /// TXT, and the host's A record (127.0.0.1).
-fn build_response(instance: &str, http_port: u16) -> Vec<u8> {
+pub(crate) fn build_response(instance: &str, http_port: u16) -> Vec<u8> {
     let inst_name = format!("{instance}.{SERVICE}");
     let host_name = format!("{instance}.local");
     let mut out = Vec::with_capacity(256);
@@ -312,9 +319,16 @@ fn build_response(instance: &str, http_port: u16) -> Vec<u8> {
     out
 }
 
-/// Read a (possibly compression-pointed) DNS name starting at `pos`; returns the dotted name
-/// lowercased and the position just after it (in the uncompressed stream).
-fn read_name(pkt: &[u8], mut pos: usize) -> Option<(String, usize)> {
+/// Read a DNS name starting at `pos`; returns the dotted name lowercased and the position just
+/// after it (in the uncompressed stream).
+fn read_name(pkt: &[u8], pos: usize) -> Option<(String, usize)> {
+    let (labels, after) = read_labels(pkt, pos)?;
+    Some((labels.join(".").to_lowercase(), after))
+}
+
+/// Read a (possibly compression-pointed) DNS name starting at `pos` as its labels, plus the position
+/// just after it. An instance label may itself contain dots.
+pub(crate) fn read_labels(pkt: &[u8], mut pos: usize) -> Option<(Vec<String>, usize)> {
     let mut labels: Vec<String> = Vec::new();
     let mut jumped_end: Option<usize> = None;
     let mut hops = 0;
@@ -336,11 +350,14 @@ fn read_name(pkt: &[u8], mut pos: usize) -> Option<(String, usize)> {
             }
             continue;
         }
+        if len & 0xC0 != 0 {
+            return None; // reserved label type
+        }
         let label = pkt.get(pos + 1..pos + 1 + len)?;
-        labels.push(String::from_utf8_lossy(label).to_lowercase());
+        labels.push(String::from_utf8_lossy(label).into_owned());
         pos += 1 + len;
     }
-    Some((labels.join("."), jumped_end.unwrap_or(pos)))
+    Some((labels, jumped_end.unwrap_or(pos)))
 }
 
 /// Does this packet's question section ask for our service type (PTR/ANY)?
@@ -445,6 +462,19 @@ mod tests {
         let (name, after) = read_name(&c, ptr_pos).unwrap();
         assert_eq!(name, SERVICE);
         assert_eq!(after, ptr_pos + 2);
+    }
+
+    /// A DNS label holds 1 to 63 bytes; a longer length byte would read as a compression pointer.
+    #[test]
+    fn any_service_name_makes_a_valid_announcement() {
+        for name in ["", "ü b.c", &"x".repeat(200)] {
+            let label = service_label(name);
+            let packet = build_response(&label, 80);
+            let (_, after) = read_labels(&packet, 12).unwrap();
+            let (target, _) = read_labels(&packet, after + 10).unwrap();
+            assert_eq!(target.join("."), format!("{label}.{SERVICE}"), "{name:?}");
+            assert!(!target[0].is_empty() && target[0].len() <= 63, "{name:?}");
+        }
     }
 
     /// The handshake JSON is valid and carries the OSC endpoint + an /avatar node.

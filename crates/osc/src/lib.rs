@@ -16,6 +16,8 @@
 //!   protocol is unit-tested in isolation. Same split as the tracker backend.
 //! - [`query`] parses an avatar's OSCQuery config JSON ([`AvatarConfig`]) — its parameter schema
 //!   (names, OSC type tags, read/write access) — entirely offline.
+//! - [`oscquery`] advertises us to VRChat; [`discover`] finds a running VRChat (or any OSCQuery
+//!   service) and reads its live parameters.
 //! - [`ParamClient`] is the thin UDP transport: it serializes codec messages to VRChat
 //!   (default `127.0.0.1:9000`) and polls incoming parameter updates (default listen `:9001`),
 //!   non-blocking. The transport wraps the codec; the codec never touches a socket.
@@ -48,6 +50,7 @@ use rosc::{OscMessage, OscPacket};
 
 pub mod capture;
 pub mod codec;
+pub mod discover;
 pub mod oscquery;
 pub mod query;
 
@@ -55,7 +58,7 @@ pub use codec::{
     AVATAR_CHANGE, AvatarChange, INPUT_PREFIX, InputAxis, InputButton, InputMessage, PARAM_PREFIX,
     ParamMessage, ParamValue,
 };
-pub use query::{Access, AvatarConfig, AvatarParam};
+pub use query::{Access, AvatarConfig, AvatarParam, OscValue};
 
 /// VRChat's default OSC ports: it **listens** on 9000 (we send here) and **sends** on 9001 (we
 /// listen here). <https://docs.vrchat.com/docs/osc-overview#how-to-use-osc-in-vrchat>.
@@ -179,22 +182,39 @@ impl ParamClient {
     /// Drain every datagram queued since the last call and return the avatar-parameter updates in
     /// them. Non-parameter messages (input echoes, `/avatar/change`, malformed payloads) are
     /// skipped rather than erroring, so a noisy socket never breaks the poll. Returns an error only
-    /// on a genuine socket failure (not `WouldBlock`).
+    /// on a genuine socket failure (not `WouldBlock`, nor VRChat not running).
     pub fn poll(&mut self) -> Result<Vec<ParamMessage>> {
         let mut out = Vec::new();
         loop {
             match self.socket.recv_from(&mut self.buf) {
                 Ok((n, _)) => {
-                    if let Ok((_, packet)) = rosc::decoder::decode_udp(&self.buf[..n]) {
+                    if let Some(packet) = decode(&self.buf[..n]) {
                         collect_params(&packet, &mut out);
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                // Windows: an earlier send found nobody listening. VRChat may start later.
+                Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
                 Err(e) => return Err(e).context("receiving OSC datagram"),
             }
         }
         Ok(out)
     }
+}
+
+/// Most bundles accepted in one datagram.
+const MAX_BUNDLES: usize = 64;
+
+/// Decode one datagram; `None` if it is malformed.
+fn decode(datagram: &[u8]) -> Option<OscPacket> {
+    // rosc recurses into nested bundles without a limit, and a datagram has room for enough of them
+    // to overflow the stack. The count of bundle tags bounds the depth.
+    let tags = datagram.windows(7).filter(|w| w == b"#bundle");
+    if tags.count() > MAX_BUNDLES {
+        return None;
+    }
+    let (_, packet) = rosc::decoder::decode_udp(datagram).ok()?;
+    Some(packet)
 }
 
 /// Every address `target` names; never empty.
@@ -309,6 +329,38 @@ mod tests {
         ];
         let listener = ParamClient::new(&any_port[..], v4).unwrap();
         assert!(listener.local_addr().unwrap().is_ipv4());
+    }
+
+    /// One datagram can nest thousands of bundles, and the decoder recurses into each.
+    #[test]
+    fn deeply_nested_bundles_do_not_overflow_the_stack() {
+        let mut packet = b"/avatar/parameters/E\0\0\0\0,T\0\0".to_vec();
+        while packet.len() < 60_000 {
+            let len = (packet.len() as u32).to_be_bytes();
+            packet = [&b"#bundle\0\0\0\0\0\0\0\0\0"[..], &len, &packet].concat();
+        }
+        assert!(decode(&packet).is_none());
+    }
+
+    /// Windows reports "nobody listens at the port you sent to" on the next receive.
+    #[test]
+    fn poll_survives_a_target_that_is_not_listening() {
+        let closed = UdpSocket::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let mut client = ParamClient::new("127.0.0.1:0", closed).unwrap();
+        client.send_param("E", ParamValue::Int(1)).unwrap();
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let update = b"/avatar/parameters/E\0\0\0\0,T\0\0";
+        sender
+            .send_to(update, client.local_addr().unwrap())
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while client.poll().unwrap().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "update never arrived");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]

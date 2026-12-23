@@ -14,6 +14,8 @@ accepts — as a renderer-agnostic, pure-Rust library (just `rosc` + UDP):
 - **`oscquery` module** — minimal OSCQuery *advertisement* (hand-rolled mDNS responder +
   `?HOST_INFO`/tree HTTP): modern VRChat discovers the service and routes its parameter output
   to the advertised port, so capture works without fixed-port assumptions.
+- **`discover` module** — the other direction: a bounded mDNS browse for running OSCQuery services,
+  then `HOST_INFO` and the live parameter tree over HTTP (`avatar osc discover`).
 - **`/avatar/parameters/<Name>`** — typed avatar parameters (`bool`/`int`/`float`), modeled by
   `ParamMessage` + `ParamValue`.
 - **`/avatar/change`** — the avatar-switch event (blueprint id + config path), `AvatarChange`.
@@ -27,10 +29,12 @@ which drives the local rig. Parameters drive a VRChat avatar.
 
 - `codec` — **pure** wire format. `ParamMessage` / `AvatarChange` / `InputMessage` each
   `to_osc()` / `from_osc()` against `rosc::OscMessage`, with no I/O. Fully unit-tested round-trips.
-- `query::AvatarConfig` — parses an avatar's OSCQuery config JSON
+- `query::AvatarConfig` — parses an avatar's OSC config JSON
   (`…/OSC/<user>/Avatars/<avtr>.json`) into a flat parameter list with OSC type tags and read/write
   `Access`, **offline** (`from_json` / `from_path`). Lets a daemon know an avatar's schema without
-  probing the live HTTP endpoint.
+  probing the live HTTP endpoint. `query::parse_tree` reads that endpoint's node tree, values included.
+- `discover::browse` → `Service`s; `discover::resolve` / `fetch_host_info` / `fetch_tree` query one.
+  `discover::Browser` is the pure packet-to-service half.
 - `ParamClient` — thin non-blocking UDP transport over the codec. `connect_default()` (recv 9001,
   send 9000); `send_param` / `send_axis` / `send_button` / `send_avatar_change`; `poll()` drains
   queued datagrams and returns the `/avatar/parameters/*` updates. The codec never touches a socket.
@@ -46,11 +50,10 @@ for update in client.poll()? { /* update.name, update.value */ }
 
 ## Status
 
-Built and green: the codec, OSCQuery config parser, and `ParamClient` transport, with round-trip
-unit tests for every parameter type and an embedded-JSON OSCQuery parse test — plus the `capture`
-module (parameter recording + the gesture cross-tab, also shipped as the standalone
-`avatar-gesture-capture` bin) and the `oscquery` mDNS/HTTP advertisement responder both capture
-front-ends use. The analog-gesture daemon that drives this landed as `avatar-osc-gestures`
+Built and green: the codec, the config and OSCQuery tree parsers, and the `ParamClient` transport; the
+`capture` module (also shipped as the standalone `avatar-gesture-capture` bin); the `oscquery`
+advertisement both capture front-ends use; and the `discover` client, tested on loopback but not yet
+against a running VRChat. The analog-gesture daemon that drives this is `avatar-osc-gestures`
 (`avatar osc gestures`, PLAN §4), and `avatar osc replay` simulates a `.controller` offline
 against a captured log. Behaviour:
 [`docs/reference/osc-runtime.md`](../../docs/reference/osc-runtime.md).
