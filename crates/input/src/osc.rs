@@ -55,7 +55,7 @@ impl TrackerSource for OscSource {
         loop {
             match self.socket.recv_from(&mut self.buf) {
                 Ok((n, _)) => {
-                    if let Ok((_, packet)) = rosc::decoder::decode_udp(&self.buf[..n]) {
+                    if let Some(packet) = decode(&self.buf[..n]) {
                         apply_packet(&mut self.state, &packet);
                     }
                 }
@@ -65,6 +65,21 @@ impl TrackerSource for OscSource {
         }
         self.state.clone()
     }
+}
+
+/// Most bundles accepted in one datagram.
+const MAX_BUNDLES: usize = 64;
+
+/// Decode one datagram; `None` if it is malformed.
+fn decode(datagram: &[u8]) -> Option<OscPacket> {
+    // rosc recurses into nested bundles without a limit, and a datagram has room for enough of them
+    // to overflow the stack. The count of bundle tags bounds the depth.
+    let tags = datagram.windows(7).filter(|w| w == b"#bundle");
+    if tags.count() > MAX_BUNDLES {
+        return None;
+    }
+    let (_, packet) = rosc::decoder::decode_udp(datagram).ok()?;
+    Some(packet)
 }
 
 /// Fold an OSC packet (message or bundle) into the tracking state.
@@ -128,9 +143,21 @@ fn read_pose(args: &[OscType]) -> Option<Pose6dof> {
     if f.len() < 7 {
         return None;
     }
+    let position = Vec3::new(f[0], f[1], f[2]);
+    let orientation = Quat::from_xyzw(f[3], f[4], f[5], f[6]);
+    let length = orientation.length();
+    // One NaN here would spread through the IK into the whole pose.
+    if !position.is_finite() || !length.is_finite() {
+        return None;
+    }
     Some(Pose6dof {
-        position: Vec3::new(f[0], f[1], f[2]),
-        orientation: Quat::from_xyzw(f[3], f[4], f[5], f[6]).normalize(),
+        position,
+        // An untracked device sends an all-zero rotation.
+        orientation: if length > 1e-6 {
+            orientation / length
+        } else {
+            Quat::IDENTITY
+        },
     })
 }
 
@@ -160,6 +187,18 @@ fn read_controller(args: &[OscType]) -> Option<Controller> {
 mod tests {
     use super::*;
 
+    /// One datagram can nest thousands of bundles, and the decoder recurses into each.
+    #[test]
+    fn deeply_nested_bundles_do_not_overflow_the_stack() {
+        let mut packet = b"/tracking/hmd\0\0\0,\0\0\0".to_vec();
+        assert!(decode(&packet).is_some());
+        while packet.len() < 60_000 {
+            let len = (packet.len() as u32).to_be_bytes();
+            packet = [&b"#bundle\0\0\0\0\0\0\0\0\0"[..], &len, &packet].concat();
+        }
+        assert!(decode(&packet).is_none());
+    }
+
     #[test]
     fn decodes_hmd_pose() {
         let mut state = TrackerState::default();
@@ -175,6 +214,22 @@ mod tests {
         apply_message(&mut state, "/tracking/hmd", &args);
         assert_eq!(state.hmd.position, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(state.hmd.orientation, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn an_untracked_or_broken_pose_never_becomes_nan() {
+        let mut state = TrackerState::default();
+        let zeros = vec![OscType::Float(0.0); 7];
+        apply_message(&mut state, "/tracking/hmd", &zeros);
+        assert_eq!(state.hmd.orientation, Quat::IDENTITY);
+        for bad in [f32::NAN, f32::INFINITY] {
+            for i in [0, 4] {
+                let mut args = zeros.clone();
+                args[i] = OscType::Float(bad);
+                apply_message(&mut state, "/tracking/hmd", &args);
+            }
+        }
+        assert_eq!(state.hmd, Pose6dof::default());
     }
 
     #[test]

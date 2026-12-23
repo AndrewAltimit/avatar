@@ -116,6 +116,7 @@ function buildSidebar(active, depth) {
   const sidebar = document.createElement('aside');
   sidebar.className = 'sidebar';
   sidebar.id = 'sidebar';
+  sidebar.setAttribute('aria-label', 'Site');
 
   const brand = document.createElement('a');
   brand.href = resolveHref('index.html', depth);
@@ -130,7 +131,7 @@ function buildSidebar(active, depth) {
   searchBtn.id = 'open-search';
   searchBtn.setAttribute('aria-label', 'Open search');
   searchBtn.innerHTML =
-    '<span class="icon">⌕</span>' +
+    '<span class="icon" aria-hidden="true">⌕</span>' +
     '<span class="label">Search the site</span>' +
     '<span class="kbd">/</span>';
   /* Theme toggle (dark <-> light; persisted in localStorage as 'theme') */
@@ -166,9 +167,11 @@ function buildSidebar(active, depth) {
     const tog = document.createElement('button');
     tog.type = 'button';
     tog.className = 'sidebar-section-toggle';
-    tog.innerHTML = '<span class="arrow">▾</span>' + section.label;
+    tog.innerHTML = '<span class="arrow" aria-hidden="true">▾</span>' + section.label;
+    const syncExpanded = () => tog.setAttribute('aria-expanded', String(!sec.classList.contains('collapsed')));
     tog.addEventListener('click', () => {
       sec.classList.toggle('collapsed');
+      syncExpanded();
       try {
         const persisted = JSON.parse(localStorage.getItem('sidebar-collapsed') || '{}');
         persisted[section.label] = sec.classList.contains('collapsed');
@@ -191,7 +194,7 @@ function buildSidebar(active, depth) {
         b.textContent = item.accent;
         a.appendChild(b);
       }
-      if (item.key === active) a.classList.add('active');
+      if (item.key === active) { a.classList.add('active'); a.setAttribute('aria-current', 'page'); }
       nav.appendChild(a);
     }
     sec.appendChild(nav);
@@ -200,6 +203,7 @@ function buildSidebar(active, depth) {
       const persisted = JSON.parse(localStorage.getItem('sidebar-collapsed') || '{}');
       if (persisted[section.label] && !hasActive) sec.classList.add('collapsed');
     } catch (e) {}
+    syncExpanded();
 
     sidebar.appendChild(sec);
   }
@@ -274,7 +278,7 @@ function injectHeadingAnchors() {
     const a = document.createElement('a');
     a.className = 'h-anchor';
     a.href = '#' + h.id;
-    a.setAttribute('aria-label', 'Anchor link');
+    a.setAttribute('aria-label', 'Link to ' + (h.textContent || '').trim());
     a.textContent = '§';
     h.appendChild(a);
   });
@@ -306,14 +310,16 @@ function buildPageNav(active, depth) {
   return nav;
 }
 
-/* ---------- Mobile toggle button ---------- */
-function buildMobileToggle() {
-  const toggle = document.createElement('button');
-  toggle.className = 'sidebar-toggle';
-  toggle.setAttribute('aria-label', 'Toggle navigation');
-  toggle.setAttribute('aria-expanded', 'false');
-  toggle.innerHTML = '&#9776;';
-  return toggle;
+/* ---------- Top bar for narrow screens (menu, brand, search) ---------- */
+function buildMobileBar(depth) {
+  const bar = document.createElement('div');
+  bar.className = 'mobile-bar';
+  bar.innerHTML =
+    '<button type="button" class="sidebar-toggle" aria-label="Menu" aria-controls="sidebar" aria-expanded="false">&#9776;</button>' +
+    '<a class="sidebar-brand" href="' + resolveHref('index.html', depth) + '"><span class="prompt">$</span>avatar</a>' +
+    '<button type="button" class="mobile-search" aria-label="Open search">⌕</button>';
+  bar.querySelector('.mobile-search').addEventListener('click', () => window.openSearch && window.openSearch());
+  return bar;
 }
 
 /* ---------- Search overlay ---------- */
@@ -322,13 +328,14 @@ function buildSearchOverlay(depth) {
   overlay.className = 'search-overlay';
   overlay.id = 'search-overlay';
   overlay.innerHTML = `
-    <div class="search-box" role="dialog" aria-label="Search">
+    <div class="search-box" role="dialog" aria-modal="true" aria-label="Search">
       <div class="search-input-wrap">
-        <span class="icon">⌕</span>
-        <input type="text" class="search-input" id="search-input" placeholder="Search pages, sections, crates, rules..." aria-label="Search query">
+        <span class="icon" aria-hidden="true">⌕</span>
+        <input type="text" class="search-input" id="search-input" placeholder="Search pages, sections, rules..." aria-label="Search query"
+          role="combobox" aria-expanded="true" aria-controls="search-results" aria-autocomplete="list" autocomplete="off" spellcheck="false">
         <button type="button" class="search-close" aria-label="Close">esc</button>
       </div>
-      <ul class="search-results" id="search-results" role="listbox"></ul>
+      <ul class="search-results" id="search-results" role="listbox" aria-label="Results"></ul>
       <div class="search-foot">
         <span><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
         <span><kbd>↵</kbd> open</span>
@@ -346,22 +353,26 @@ function injectLayout(opts) {
   const depth = depthFromKey(active);
 
   const sidebar = buildSidebar(active, depth);
-  const toggle = buildMobileToggle();
+  const mobileBar = buildMobileBar(depth);
+  const toggle = mobileBar.querySelector('.sidebar-toggle');
   const overlay = buildSearchOverlay(depth);
 
   const scrim = document.createElement('div');
   scrim.className = 'sidebar-overlay';
   scrim.id = 'sidebar-scrim';
 
-  toggle.addEventListener('click', () => {
-    const open = sidebar.classList.toggle('open');
+  const setMenu = open => {
+    sidebar.classList.toggle('open', open);
     toggle.setAttribute('aria-expanded', String(open));
     scrim.classList.toggle('show', open);
-  });
-  scrim.addEventListener('click', () => {
-    sidebar.classList.remove('open');
-    toggle.setAttribute('aria-expanded', 'false');
-    scrim.classList.remove('show');
+  };
+  toggle.addEventListener('click', () => setMenu(!sidebar.classList.contains('open')));
+  scrim.addEventListener('click', () => setMenu(false));
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape' || !sidebar.classList.contains('open')) return;
+    if (document.getElementById('search-overlay')?.classList.contains('open')) return;
+    setMenu(false);
+    toggle.focus();
   });
 
   const app = document.querySelector('.app');
@@ -370,7 +381,8 @@ function injectLayout(opts) {
   } else {
     document.body.insertBefore(sidebar, document.body.firstChild);
   }
-  document.body.insertBefore(toggle, document.body.firstChild);
+  /* After the skip link, so that stays the first thing Tab reaches. */
+  (app || document.body.firstChild).before(mobileBar);
   document.body.appendChild(scrim);
   document.body.appendChild(overlay);
 

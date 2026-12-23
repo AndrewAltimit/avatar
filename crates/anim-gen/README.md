@@ -20,6 +20,8 @@ Emits Unity-YAML assets a generator can drop into a project and Unity will impor
 - **`gesture`**: gesture-driven FX layers (per-hand states or analog blend trees) — the SDK3
   counterpart of SDK2's gesture-override slots.
 - **`toggle`**: the composite toggle bundle (clips + controller + params + menu + `.meta`s).
+- **`graft`**: a toggle, or any layer / parameter / menu control, spliced into the text of the assets an
+  avatar already has (`graft_toggle`, `graft_layer`, `graft_expression_parameter`, `graft_menu_control`).
 
 The crate is purely a text generator: the hard part is faithful Unity serialization (exact field
 names, 2-space block indentation, inline `{x: 0, y: 0}` / `{fileID: N}` flow maps, deterministic

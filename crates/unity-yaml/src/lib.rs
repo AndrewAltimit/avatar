@@ -223,6 +223,9 @@ pub fn parse_meta(text: &str) -> Option<Yaml> {
     YamlLoader::load_from_str(text).ok()?.into_iter().next()
 }
 
+/// Deeper than any block Unity nests.
+const QUOTE_INDENT: &str = "                                                                ";
+
 /// Split a Unity YAML stream into `(header_line, body_text)` pairs, one per document. Content
 /// before the first `---` header (the `%YAML` / `%TAG` directives) is dropped.
 fn split_documents(text: &str) -> Vec<(&str, String)> {
@@ -237,6 +240,12 @@ fn split_documents(text: &str) -> Vec<(&str, String)> {
             }
             current_header = Some(line);
         } else if current_header.is_some() {
+            // Unity ends a quoted string whose last character is a line break with the closing quote
+            // at column 0. YAML wants it indented like the rest of the string, where the indent is
+            // folded away; nothing else in a body starts with a quote at column 0.
+            if line.starts_with(['\'', '"']) {
+                body.push_str(QUOTE_INDENT);
+            }
             body.push_str(line);
             body.push('\n');
         }

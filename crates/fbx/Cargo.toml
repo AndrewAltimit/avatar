@@ -9,9 +9,11 @@ name = "avatar_fbx"
 path = "src/lib.rs"
 
 [dependencies]
+flate2.workspace = true
 anyhow.workspace = true
-fbxcel = { version = "0.9", features = ["tree", "writer"] }
+fbxcel = { version = "0.9", features = ["tree"] }
 avatar-mesh = { path = "../mesh" }
 
 [dev-dependencies]
+fbxcel = { version = "0.9", features = ["tree", "writer"] }
 avatar-testkit = { path = "../testkit", features = ["fbx"] }

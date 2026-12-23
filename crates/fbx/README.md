@@ -42,7 +42,7 @@ curves reference — so renaming a bone never breaks skinning or animation.
 ## Status
 
 Reading: **M0/M1**. Writing (`FbxDocument`): **M3**. Built on [`fbxcel`](https://github.com/lo48576/fbxcel)
-0.9 (`tree` + `writer` features).
+0.9 (`tree` feature); writing patches the original bytes (`splice.rs`), it does not re-serialize.
 
 ## See also
 

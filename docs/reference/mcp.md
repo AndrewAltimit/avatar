@@ -40,9 +40,9 @@ emits; the generation tools (`avatar_gen_*`) return the generated YAML (and `.me
 
 | Tool | Input | Returns |
 |------|-------|---------|
-| `avatar_describe` | `path` (FBX **or** project) | Consolidated `DescribeReport` — best first call |
-| `avatar_lint` | `path` (project) | `LintReport` (VRC001–VRC064 diagnostics) |
-| `avatar_stats` | `path` (FBX **or** project) | `PerfReport` (FBX) or `PerfReport[]` (project avatars) |
+| `avatar_describe` | `path` (FBX, project, **or** `.unitypackage`) | Consolidated `DescribeReport` — best first call |
+| `avatar_lint` | `path` (project **or** `.unitypackage`) | `LintReport` (VRC001–VRC064 diagnostics) |
+| `avatar_stats` | `path` (FBX, project, **or** `.unitypackage`) | `PerfReport` (FBX) or `PerfReport[]` (project avatars) |
 | `avatar_armature_check` | `path` (FBX) | `ArmatureReport` (humanoid-bone mapping + flags) |
 | `avatar_fbx_inspect` | `path` (FBX) | `InspectSummary` (structure counts + unit/orientation flags) |
 | `avatar_physbone_list` | `path` (`.prefab`) | `PhysBoneInfo[]` — every VRCPhysBone's root, chains, colliders, tuning + curves ([`physbone.md`](physbone.md)) |
@@ -70,7 +70,7 @@ flags exactly. Actual disk writes stay on the explicit CLI behind the `WriteGuar
 
 - A **protocol** error (malformed JSON or UTF-8, unknown method, unknown tool) comes back as a
   JSON-RPC `error` object, and the connection goes on.
-- A **tool** failure (a bad path, a parse error, or arguments that are missing, mistyped, or not in
+- A **tool** failure (a bad path, a parse error, a panic in the handler, or arguments that are missing, mistyped, or not in
   the tool's schema) comes back as a *successful*
   `tools/call` result with `isError: true` and the error text as content — because that text is for
   the model to read and act on. Handlers attach actionable context up front (e.g. `path does not

@@ -29,13 +29,14 @@
 //!
 //! A *protocol* error (malformed JSON, unknown method, unknown tool) comes back as a JSON-RPC `error`
 //! object. A *tool* failure (arguments that do not match the tool's schema, or a handler returning
-//! `Err`) instead comes back as a successful `tools/call` result with `isError: true` and the error
+//! `Err` or panicking) instead comes back as a successful `tools/call` result with `isError: true` and the error
 //! text as content — because that text is meant for the **model** to read and act on, not for the
 //! transport to choke on. Handlers return [`anyhow::Result`], and the server renders the failure with
 //! the full `{:#}` context chain, so a handler that attaches actionable context (`"describing foo.fbx:
 //! path does not exist: …"`) surfaces all of it to the agent.
 
 use std::io::{BufRead, ErrorKind, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -226,7 +227,19 @@ impl Server {
         let outcome = if problems.is_empty() {
             // `{:#}` renders the whole anyhow context chain — this is where a handler's actionable
             // context (path that was wrong, what was expected) reaches the agent.
-            (tool.handler)(args).map_err(|e| format!("{e:#}"))
+            // A panic (its message goes to stderr as usual) must not take the connection down.
+            // Handlers are `Fn` over shared state, so there is no half-updated state to see.
+            match catch_unwind(AssertUnwindSafe(|| (tool.handler)(args))) {
+                Ok(outcome) => outcome.map_err(|e| format!("{e:#}")),
+                Err(panic) => {
+                    let message = panic
+                        .downcast_ref::<String>()
+                        .map(String::as_str)
+                        .or_else(|| panic.downcast_ref::<&str>().copied())
+                        .unwrap_or("unknown panic");
+                    Err(format!("internal error in `{name}`: {message}"))
+                }
+            }
         } else {
             Err(format!(
                 "invalid arguments for `{name}`: {}",
@@ -703,6 +716,24 @@ mod tests {
         assert!(resp.get("error").is_none());
         assert_eq!(resp["result"]["isError"], true);
         assert_eq!(resp["result"]["content"][0]["text"], "outer: inner cause");
+    }
+
+    /// A handler bug costs that one call, not the connection.
+    #[test]
+    fn panicking_tool_is_iserror() {
+        let server = Server::new("test", "1").tool(Tool::new(
+            "bug",
+            "panics",
+            json!({"type": "object"}),
+            Box::new(|_| panic!("index {} out of range", 5)),
+        ));
+        let mut session = server.session();
+        let reply = session.handle(&req(1, "tools/call", json!({"name": "bug"})));
+        let result = &reply.unwrap()["result"];
+        assert_eq!(result["isError"], true);
+        let text = result["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("index 5 out of range"), "{text}");
+        assert!(session.handle(&req(2, "tools/list", json!({}))).is_some());
     }
 
     #[test]

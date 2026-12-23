@@ -159,14 +159,7 @@ impl AnimatorController {
             } else {
                 e.key("m_AnimatorParameters");
                 for p in &self.parameters {
-                    e.item_str("m_Name", &p.name);
-                    e.indented(|e| {
-                        e.kv_i64("m_Type", p.param_type.raw());
-                        e.kv_i64("m_DefaultFloat", 0);
-                        e.kv_i64("m_DefaultInt", 0);
-                        e.kv_i64("m_DefaultBool", 0);
-                        e.kv("m_Controller", "{fileID: 0}");
-                    });
+                    emit_parameter_item(e, p, 0.0, &ObjectRef::null());
                 }
             }
 
@@ -176,24 +169,52 @@ impl AnimatorController {
             } else {
                 e.key("m_AnimatorLayers");
                 for layer in &self.layers {
-                    e.line("- serializedVersion: 5");
-                    e.indented(|e| {
-                        e.kv_str("m_Name", &layer.name);
-                        e.kv_ref("m_StateMachine", &ObjectRef::local(layer.state_machine_id));
-                        e.kv("m_Mask", "{fileID: 0}");
-                        e.kv("m_Motions", "[]");
-                        e.kv("m_Behaviours", "[]");
-                        e.kv_i64("m_BlendingMode", 0);
-                        e.kv_i64("m_SyncedLayerIndex", -1);
-                        e.kv_i64("m_DefaultWeight", 1);
-                        e.kv_i64("m_IKPass", 0);
-                        e.kv_i64("m_SyncedLayerAffectsTiming", 0);
-                        e.kv("m_Controller", "{fileID: 0}");
-                    });
+                    emit_layer_item(e, &layer.name, layer.state_machine_id, &ObjectRef::null());
                 }
             }
         });
     }
+}
+
+/// Emit one `m_AnimatorParameters` element. `controller` is the class-91 object it belongs to.
+pub(crate) fn emit_parameter_item(
+    e: &mut Emitter,
+    p: &AnimatorParameter,
+    default: f32,
+    controller: &ObjectRef,
+) {
+    let when = |t: ParamType| if p.param_type == t { default } else { 0.0 };
+    e.item_str("m_Name", &p.name);
+    e.indented(|e| {
+        e.kv_i64("m_Type", p.param_type.raw());
+        e.kv_f32("m_DefaultFloat", when(ParamType::Float));
+        e.kv_f32("m_DefaultInt", when(ParamType::Int));
+        e.kv_f32("m_DefaultBool", when(ParamType::Bool));
+        e.kv_ref("m_Controller", controller);
+    });
+}
+
+/// Emit one `m_AnimatorLayers` element: full weight, override blending, no mask.
+pub(crate) fn emit_layer_item(
+    e: &mut Emitter,
+    name: &str,
+    state_machine_id: i64,
+    controller: &ObjectRef,
+) {
+    e.line("- serializedVersion: 5");
+    e.indented(|e| {
+        e.kv_str("m_Name", name);
+        e.kv_ref("m_StateMachine", &ObjectRef::local(state_machine_id));
+        e.kv("m_Mask", "{fileID: 0}");
+        e.kv("m_Motions", "[]");
+        e.kv("m_Behaviours", "[]");
+        e.kv_i64("m_BlendingMode", 0);
+        e.kv_i64("m_SyncedLayerIndex", -1);
+        e.kv_i64("m_DefaultWeight", 1);
+        e.kv_i64("m_IKPass", 0);
+        e.kv_i64("m_SyncedLayerAffectsTiming", 0);
+        e.kv_ref("m_Controller", controller);
+    });
 }
 
 /// Assemble a complete FX `.controller` stream wrapping `tree` in a single layer.

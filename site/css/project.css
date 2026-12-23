@@ -16,3 +16,14 @@
 .pc-avatar summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; border-radius: 3px; }
 .pc-avatar-name { flex: 1 1 14rem; min-width: 0; color: var(--text-strong); font-weight: 600; overflow-wrap: anywhere; }
 .pc-avatar .table-wrap { margin-top: 0.7rem; }
+.pc-avatar .rank-badge { white-space: nowrap; }
+#pc-results .pc-items li { padding-left: 0; }
+
+.pc-compare { border-bottom: 1px solid var(--border); margin-bottom: 1.4rem; padding-bottom: 0.8rem; }
+.pc-compare-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 1rem; margin-top: 1.4rem; }
+.pc-compare-head h3 { margin: 0; overflow-wrap: anywhere; min-width: 0; }
+.pc-compare-avatar { display: flex; flex-wrap: wrap; gap: 0.4rem 1.1rem; align-items: center; font-size: 0.85rem; color: var(--text-muted); }
+.pc-better { color: var(--ok); }
+.pc-better::before { content: '▼ ' / 'lower: '; }
+.pc-worse { color: var(--error); }
+.pc-worse::before { content: '▲ ' / 'higher: '; }

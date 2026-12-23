@@ -65,10 +65,11 @@ Hermite curve Unity evaluates is exactly piecewise-**linear** between your keys 
 smoothing surprises; an empty string clears a curve. "More weight at the ends" is a pull curve
 rising toward the tip plus a spring curve falling toward it.
 
-The component body is re-rendered from a typed `PhysBoneSpec` read back from the prefab
-(`PhysBoneSpec::from_yaml` → tune → `to_body`, the same emitter the migration uses; round trip
-is byte-stable and test-pinned), so a `set` rewrites exactly one document and touches nothing
-else.
+The component is read into a typed `PhysBoneSpec`, tuned, and rendered before and after
+(`PhysBoneSpec::from_yaml` → `to_body`, the emitter the migration uses); only the fields that differ
+between the two are then written (`rewrite::merge_body`). So a `set` keeps what the spec doesn't
+model: whether the component is enabled, hand-made curve tangents, permissions set to "Other", fields
+from a newer SDK. `split` copies the parent the same way.
 
 ## `split` — tune chains apart
 

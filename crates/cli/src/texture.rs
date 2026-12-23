@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use avatar_mesh::{MeshMaterial, RawMesh, TextureRef};
 use avatar_render::{RenderMesh, Texture};
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 
 /// Owns the decoded texture pool and dedups decodes by a string key.
 #[derive(Default)]
@@ -102,13 +102,16 @@ pub fn split_by_material(
 ) -> Vec<RenderMesh> {
     let n_slots = m.material_slot_count();
     let split = !m.material_of_triangle.is_empty() && n_slots > 1;
+    // Without a normal for every vertex the renderer computes its own.
+    let normals = m.normals.clone().or_else(|| creased_normals(m));
+    let normals = normals.filter(|n| n.len() == m.positions.len());
 
     if !split {
         let s = style(0);
         let uvs = m.uvs.clone().unwrap_or_default();
         return vec![RenderMesh {
             positions: m.positions.clone(),
-            normals: Vec::new(),
+            normals: normals.unwrap_or_default(),
             uvs,
             indices: m.indices.clone(),
             color: s.color,
@@ -123,6 +126,7 @@ pub fn split_by_material(
         let s = style(slot);
         let mut remap: HashMap<u32, u32> = HashMap::new();
         let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut kept_normals: Vec<[f32; 3]> = Vec::new();
         let mut uvs: Vec<[f32; 2]> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
         'tri: for t in 0..n_tri {
@@ -150,6 +154,9 @@ pub fn split_by_material(
             for vi in corners {
                 let nv = *remap.entry(vi).or_insert_with(|| {
                     positions.push(m.positions[vi as usize]);
+                    if let Some(n) = &normals {
+                        kept_normals.push(n[vi as usize]);
+                    }
                     if let Some(u) = &m.uvs {
                         uvs.push(u[vi as usize]);
                     }
@@ -163,7 +170,7 @@ pub fn split_by_material(
         }
         out.push(RenderMesh {
             positions,
-            normals: Vec::new(),
+            normals: kept_normals,
             uvs,
             indices,
             color: s.color,
@@ -172,6 +179,51 @@ pub fn split_by_material(
         });
     }
     out
+}
+
+/// Normals for a mesh whose file has none, as Unity's importer calculates them: the triangles around
+/// a control point are smoothed together where they meet at less than 60°. `None` for a mesh whose
+/// triangles share vertices, which has no place to put a crease.
+fn creased_normals(m: &RawMesh) -> Option<Vec<[f32; 3]>> {
+    const SMOOTH: f32 = 0.5; // cos 60°
+    let vertices = m.positions.len();
+    let corners = m.indices.as_chunks::<3>().0;
+    if m.indices.len() != vertices || m.control_point_of_vertex.len() != vertices {
+        return None;
+    }
+    let mut owned = vec![false; vertices];
+    for &v in &m.indices {
+        if std::mem::replace(owned.get_mut(v as usize)?, true) {
+            return None;
+        }
+    }
+    let faces: Vec<Vec3> = corners
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|v| Vec3::from(m.positions[v as usize]));
+            (b - a).cross(c - a)
+        })
+        .collect();
+    let mut around: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (face, t) in corners.iter().enumerate() {
+        for &v in t {
+            let point = m.control_point_of_vertex[v as usize];
+            around.entry(point).or_default().push(face);
+        }
+    }
+    let mut normals = vec![[0.0; 3]; vertices];
+    for (face, t) in corners.iter().enumerate() {
+        let own = faces[face].normalize_or_zero();
+        for &v in t {
+            let sum: Vec3 = around[&m.control_point_of_vertex[v as usize]]
+                .iter()
+                .map(|&f| faces[f])
+                .filter(|n| n.normalize_or_zero().dot(own) >= SMOOTH)
+                .sum();
+            normals[v as usize] = sum.normalize_or_zero().into();
+        }
+    }
+    Some(normals)
 }
 
 /// Decode image bytes to `(width, height, RGBA8)`. `None` on an unsupported/corrupt image.
@@ -264,7 +316,7 @@ mod tests {
                 [1.0, 1.0, 0.0],
                 [0.0, 1.0, 0.0],
             ],
-            normals: None,
+            normals: Some((0..4).map(|v| [0.0, v as f32, 1.0]).collect()),
             uvs: Some(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]),
             indices: vec![0, 1, 2, 0, 2, 3],
             control_point_of_vertex: vec![0, 1, 2, 0, 2, 3],
@@ -288,6 +340,9 @@ mod tests {
             // Compaction: only the 3 referenced vertices are kept.
             assert_eq!(rm.positions.len(), 3);
             assert_eq!(rm.uvs.len(), 3);
+            // The file's normals come along: quad vertices 0 1 2, then 0 2 3.
+            let kept: Vec<f32> = rm.normals.iter().map(|n| n[1]).collect();
+            assert_eq!(kept, [[0.0, 1.0, 2.0], [0.0, 2.0, 3.0]][slot]);
             assert_eq!(rm.texture, Some(slot));
             assert!(
                 rm.indices
@@ -347,6 +402,32 @@ mod tests {
         // Slot 0's triangle (0,1,2) needs UV index 2, which is missing → skipped.
         // Slot 1's triangle (0,2,3) also needs missing UVs → skipped. Result: no meshes.
         assert!(out.iter().all(|rm| rm.uvs.len() == rm.positions.len()));
+    }
+
+    #[test]
+    fn missing_normals_are_smoothed_up_to_a_crease() {
+        // Two triangles sharing the edge of control points 0 and 1, folded by `angle`.
+        let folded = |angle: f32| {
+            let (s, c) = angle.to_radians().sin_cos();
+            let mut m = two_material_quad();
+            m.normals = None;
+            m.uvs = None;
+            m.positions = vec![
+                [0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [c, 0.0, s],
+            ];
+            m.indices = (0..6).collect();
+            m.control_point_of_vertex = vec![0, 1, 2, 1, 0, 3];
+            let n = creased_normals(&m).unwrap();
+            Vec3::from(n[0]).dot(Vec3::from(n[4]))
+        };
+        assert!(folded(40.0) > 0.999, "one smooth surface");
+        assert!(folded(90.0).abs() < 1e-4, "a hard edge");
+        assert!(creased_normals(&two_material_quad()).is_none(), "shared");
     }
 
     #[test]

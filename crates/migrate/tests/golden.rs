@@ -384,3 +384,23 @@ fn a_name_that_is_not_a_file_name_is_refused_before_writing() {
     }
     assert!(!base.exists());
 }
+
+/// A preview must not promise what the real run refuses.
+#[test]
+fn dry_run_refuses_the_outputs_the_real_run_does() {
+    let out = fresh_out_dir("occupied");
+    fs::create_dir_all(out.join("Assets")).unwrap();
+    for dry_run in [true, false] {
+        let mut opts = options(&out);
+        opts.dry_run = dry_run;
+        let e = migrate(&opts).unwrap_err();
+        assert!(e.to_string().contains("already exists"), "{e}");
+    }
+    fs::remove_dir_all(&out).unwrap();
+
+    // Inside the tree being copied: the copy would keep finding its own output.
+    let mut opts = options(&corpus("projects/Sdk2Project").join("Assets/Out/Nested"));
+    opts.dry_run = true;
+    let e = migrate(&opts).unwrap_err();
+    assert!(e.to_string().contains("inside"), "{e}");
+}

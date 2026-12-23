@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::rewrite::PrefabRewriter;
+use crate::rewrite::{PrefabRewriter, merge_body};
 use crate::scene::{MONO_BEHAVIOUR, Scene};
 use crate::sdk3::{Curve, LimitType, PhysBoneSpec, VRC_PHYS_BONE};
 
@@ -515,8 +515,15 @@ pub fn set(
         let c = collider_on(rw.scene(), n)?;
         spec.colliders.retain(|x| *x != c);
     }
-    rw.replace_component_body(file_id, &spec.to_body())?;
+    write_spec(rw, file_id, &spec)?;
     Ok(info_of_spec(rw.scene(), file_id, &spec))
+}
+
+/// Write `spec` to PhysBone `file_id`, touching only the fields it changes.
+fn write_spec(rw: &mut PrefabRewriter, file_id: i64, spec: &PhysBoneSpec) -> Result<()> {
+    let before = spec_of(rw.scene(), file_id)?.to_body();
+    let body = merge_body(rw.component_body(file_id)?, &before, &spec.to_body());
+    rw.replace_component_body(file_id, &body)
 }
 
 /// The `VRCPhysBoneCollider` component on the GameObject at `name` (unique name or path).
@@ -588,8 +595,21 @@ pub fn split(
                 );
             }
         }
-        targets.push(t);
+        if !targets.contains(&t) {
+            targets.push(t);
+        }
     }
+    for t in &targets {
+        let below = rw.scene().descendants(*t);
+        if let Some(inner) = targets.iter().find(|o| *o != t && below.contains(o)) {
+            bail!(
+                "'{}' is part of the chain at '{}'; name one of them",
+                rw.scene().path_of(*inner),
+                rw.scene().path_of(*t)
+            );
+        }
+    }
+    let parent_body = rw.component_body(file_id)?.to_string();
     let mut out = Vec::new();
     let mut parent_ignore = parent.ignore_transforms.clone();
     for t in targets {
@@ -608,7 +628,13 @@ pub fn split(
             .collect();
         tuning.apply(&mut spec);
         let seed = format!("physbone:{path}");
-        let id = rw.add_component(go, MONO_BEHAVIOUR, &spec.to_body(), &seed)?;
+        let mut body = merge_body(&parent_body, &parent.to_body(), &spec.to_body());
+        // The copy is a new object, not an instance of whatever prefab the original came from.
+        for link in ["m_CorrespondingSourceObject", "m_PrefabInstance"] {
+            let field = |id: i64| format!("Component:\n  {link}: {{fileID: {id}}}\n");
+            body = merge_body(&body, &field(1), &field(0));
+        }
+        let id = rw.add_component(go, MONO_BEHAVIOUR, &body, &seed)?;
         let chains_t = chains(rw.scene(), &spec);
         let bones: HashSet<i64> = chains_t.iter().flatten().copied().collect();
         let length = chains_t
@@ -627,7 +653,7 @@ pub fn split(
     }
     let mut parent = parent;
     parent.ignore_transforms = parent_ignore;
-    rw.replace_component_body(file_id, &parent.to_body())?;
+    write_spec(rw, file_id, &parent)?;
     Ok(out)
 }
 
@@ -817,7 +843,7 @@ pub fn stretch_chains(
     }
     if spec.endpoint_position.length() > 0.0 && factor.is_finite() {
         spec.endpoint_position = spec.endpoint_position.scale(factor);
-        rw.replace_component_body(file_id, &spec.to_body())?;
+        write_spec(rw, file_id, &spec)?;
     }
     // Chain lengths after: recompute on a re-parsed scene (set_scalar edits the text only).
     let after_scene = PrefabRewriter::new(rw.text())?;
@@ -1389,5 +1415,71 @@ mod tests {
         assert!((again.scene().transforms[&405].local.position.y - 0.1).abs() < 1e-9);
         assert!(stretch(&mut rw, 900, 0.0, 2).is_err());
         assert!(stretch(&mut rw, 900, 1.2, 0).is_err());
+    }
+
+    /// The fixture as it looks once a user has worked on it: disabled, a smooth curve, permissions
+    /// set to "Other", fields this crate doesn't model.
+    fn hand_edited() -> String {
+        let key = "    - serializedVersion: 3\n      time: 0\n      value: 1\n      inSlope: 0.7\n      outSlope: 0.7\n      tangentMode: 34\n      weightedMode: 0\n      inWeight: 0\n      outWeight: 0\n";
+        let text = prefab()
+            .replace("  m_Enabled: 1\n", "  m_Enabled: 0\n")
+            .replace("  foldout_forces: 1\n", "  foldout_forces: 0\n")
+            .replace("  allowGrabbing: 1\n", "  allowGrabbing: 2\n")
+            .replace(
+                "  boneOpacity: 0.5\n",
+                "  boneOpacity: 0.9\n  fromANewerSdk:\n  - {fileID: 5}\n",
+            )
+            .replace(
+                "  stiffnessCurve:\n    serializedVersion: 2\n    m_Curve: []\n",
+                &format!("  stiffnessCurve:\n    serializedVersion: 2\n    m_Curve:\n{key}"),
+            );
+        assert!(text.contains("tangentMode: 34") && text.contains("fromANewerSdk"));
+        text
+    }
+
+    #[test]
+    fn set_changes_only_what_was_asked() {
+        for crlf in [false, true] {
+            let mut before = hand_edited();
+            if crlf {
+                before = before.replace('\n', "\r\n");
+            }
+            let mut rw = PrefabRewriter::new(&before).unwrap();
+            let t = Tuning {
+                pull: Some(0.3),
+                ..Default::default()
+            };
+            set(&mut rw, 900, &t, &[], &[], &[], &[]).unwrap();
+            assert_eq!(rw.text(), before.replace("  pull: 0.1", "  pull: 0.3"));
+        }
+    }
+
+    #[test]
+    fn split_keeps_the_settings_it_copies() {
+        let mut rw = PrefabRewriter::new(&hand_edited()).unwrap();
+        let out = split(&mut rw, 900, &["B".into()], &Tuning::default()).unwrap();
+        let (_, new) = rw
+            .text()
+            .split_once(&format!("&{}\n", out[0].file_id))
+            .unwrap();
+        for kept in [
+            "m_Enabled: 0",
+            "allowGrabbing: 2",
+            "tangentMode: 34",
+            "fromANewerSdk",
+        ] {
+            assert!(new.contains(kept), "{kept}\n{new}");
+        }
+    }
+
+    #[test]
+    fn split_gives_each_chain_one_component() {
+        let mut rw = PrefabRewriter::new(&prefab()).unwrap();
+        let named_twice = ["B".into(), "Hips/Hair/B".into()];
+        let out = split(&mut rw, 900, &named_twice, &Tuning::default()).unwrap();
+        assert_eq!(out.len(), 1);
+        let mut rw = PrefabRewriter::new(&prefab()).unwrap();
+        let nested = ["B".into(), "Hips/Hair/B/B2".into()];
+        assert!(split(&mut rw, 900, &nested, &Tuning::default()).is_err());
     }
 }

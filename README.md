@@ -61,7 +61,7 @@ format and subsystem references.
 | [`avatar-anim-gen`](crates/anim-gen/README.md) | **Generate** Unity `.anim` clips, FX-layer blend trees + full FX `AnimatorController`s, VRC expression parameters/menus, and the composite **toggle bundle**, as Unity YAML (deterministic fileIDs/GUIDs) — wired to `avatar anim-gen` / `avatar toggle` |
 | [`avatar-migrate`](crates/migrate/README.md) | **SDK2 → SDK3 migration** of an avatar project: descriptor/PipelineManager retyped in place, DynamicBone → PhysBone (the SDK's own rules), Cloth → PhysBone skirt, clutter stripped, gesture overrides → FX layer, rig-derived eye look, and a VCC-openable project tree around the rewritten prefab — wired to `avatar migrate sdk3`; plus **PhysBone tuning** on any SDK3 prefab (`avatar physbone list|set|split|stretch|flare|nudge`: values + per-chain curves, split chains, lengthen a skirt/tail, re-angle chains) |
 | [`avatar-render`](crates/render/README.md) | **GPU preview** via wgpu: render an avatar (and a Unity world scene, with the avatar dropped at the world's spawn point) to a PNG, headless — plus an optional interactive **winit viewer** (orbit/zoom/walk). Wired to `avatar render` / `avatar view` |
-| [`avatar-osc`](crates/osc/README.md) | VRChat **OSC runtime**: `/avatar/parameters`, `/input`, `/avatar/change` codec + UDP client, parameter **capture** (gesture/weight cross-tab), OSCQuery avatar-config parsing *and* mDNS advertisement, plus the standalone `avatar-gesture-capture` bin — wired to `avatar osc` |
+| [`avatar-osc`](crates/osc/README.md) | VRChat **OSC runtime**: `/avatar/parameters`, `/input`, `/avatar/change` codec + UDP client, parameter **capture** (gesture/weight cross-tab), OSCQuery avatar-config parsing, mDNS advertisement *and* discovery of a running VRChat, plus the standalone `avatar-gesture-capture` bin — wired to `avatar osc` |
 | [`avatar-osc-gestures`](crates/osc-gestures/README.md) | The **analog-gesture daemon** ("Vive advanced controls on any hardware"): controller trigger → `Gesture*`/`Gesture*Weight` over OSC, with deadzone + change detection. Wired to `avatar osc gestures` |
 | [`avatar-mcp`](crates/mcp/README.md) | A domain-agnostic **MCP server** (stdio JSON-RPC): exposes the read/diagnose surface plus text-returning generation tools an agent host can discover + call. Wired to `avatar mcp serve` |
 | [`avatar-cli`](crates/cli/README.md) | The `avatar` binary tying the above together |
@@ -96,6 +96,7 @@ cargo run -p avatar-cli -- anim-gen controller --name FX --clip <guid>@0.0 --cli
 cargo run -p avatar-cli -- anim-gen params --param Hat:bool --param Dim:float:0.5:local -o Params.asset  # VRCExpressionParameters
 cargo run -p avatar-cli -- anim-gen menu --toggle Hat:Hat --radial Dim:Dim -o Menu.asset      # VRCExpressionsMenu
 cargo run -p avatar-cli -- toggle --name Hat --toggle Armature/Head/Hat -o HatBundle/  # full toggle bundle: clips+FX+params+menu (+.metas)
+cargo run -p avatar-cli -- toggle --name Hat --toggle Armature/Head/Hat --controller FX.controller --parameters Params.asset --menu Menu.asset  # add it to the avatar's own assets (--force to write)
 cargo run -p avatar-cli -- migrate sdk3 <extracted-sdk2-project> -o out/ --name MyAvatar --drop-cloth --eyes Eye_L,Eye_R  # SDK2 avatar -> SDK3 project
 cargo run -p avatar-cli -- physbone list Avatar.prefab                                     # every VRCPhysBone: chains + tuning
 cargo run -p avatar-cli -- physbone set Avatar.prefab Hair --pull 0.3 --spring-curve "0:1,1:0.5" -o Avatar.prefab --force
@@ -112,6 +113,7 @@ cargo run -p avatar-cli -- unitypackage info avatar.unitypackage       # summari
 cargo run -p avatar-cli -- unitypackage extract avatar.unitypackage -o proj   # unpack into a Unity Assets/ tree
 cargo run -p avatar-cli -- unitypackage testbed avatar.unitypackage world.unitypackage  # co-import conflict check
 cargo run -p avatar-cli -- render --avatar avatar.fbx -o preview.png    # offscreen GPU render of the avatar
+cargo run -p avatar-cli -- render --avatar avatar.fbx --views front,left,back,three-quarter -o sheet.png  # several sides in one image
 cargo run -p avatar-cli -- render --avatar avatar.fbx --world world/Assets/Scene.unity -o in-world.png  # at the world's spawn
 cargo run -p avatar-cli -- view   --avatar avatar.fbx --world world/Assets/Scene.unity  # interactive window (orbit/zoom/walk)
 ```

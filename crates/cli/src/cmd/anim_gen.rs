@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use avatar_anim_gen::{
-    AnimationClip, BlendTree, Emitter, ExpressionParamSpec, ExpressionParams, ExpressionsMenu,
-    FloatCurve, IdGen, Keyframe, MenuControlSpec, ObjectRef, fx_blend_tree,
+    AnimationClip, AnimatorParameter, BlendTree, CLIP_MAIN_FILE_ID, Emitter, ExpressionParamSpec,
+    ExpressionParams, ExpressionsMenu, FloatCurve, IdGen, Keyframe, MenuControlSpec, ObjectRef,
+    fx_blend_tree, graft_expression_parameter, graft_layer, graft_menu_control,
 };
 use clap::{Args, Subcommand};
 use serde_json::json;
@@ -81,61 +82,22 @@ pub struct PuppetArgs {
     guard: WriteGuard,
 }
 
-/// Load `path` and locate its first document of `class_id`.
-fn load_for_edit(
-    path: &Path,
-    class_id: u32,
-    what: &str,
-) -> Result<(avatar_unity_yaml::EditableUnityFile, usize)> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let file = avatar_unity_yaml::EditableUnityFile::parse(&text)
-        .with_context(|| format!("parsing {}", path.display()))?;
-    let doc = file
-        .documents()
-        .iter()
-        .position(|d| d.class_id == class_id)
-        .with_context(|| {
-            format!(
-                "no {what} (class {class_id}) document in {}",
-                path.display()
-            )
-        })?;
-    Ok((file, doc))
-}
-
-/// Fail if an element of the list `list` already has the name `param` under `key`.
-fn ensure_undeclared(
-    file: &avatar_unity_yaml::EditableUnityFile,
-    doc: usize,
-    (list, key): (&str, &str),
-    param: &str,
-    path: &Path,
-) -> Result<()> {
-    use avatar_unity_yaml::{Seg, parse_path};
-    let list = parse_path(list);
-    let count = file
-        .sequence_len(doc, &list)
-        .with_context(|| format!("reading {}", path.display()))?;
-    for i in 0..count {
-        let mut at = list.clone();
-        at.extend([Seg::Index(i), Seg::Key(key.into())]);
-        // An element without the field declares nothing.
-        let name = file.get(doc, &at).ok().and_then(|v| v.scalar());
-        if name.as_deref() == Some(param) {
-            bail!(
-                "parameter '{param}' is already declared in {}",
-                path.display()
-            );
-        }
-    }
-    Ok(())
+/// Read an asset, apply `edit` to its text, and name the file in any error.
+pub(crate) fn edit_file<T>(path: &Path, edit: impl FnOnce(&str) -> Result<T>) -> Result<T> {
+    std::fs::read_to_string(path)
+        .context("reading the file")
+        .and_then(|text| edit(&text))
+        .with_context(|| path.display().to_string())
 }
 
 pub fn puppet(args: &PuppetArgs) -> Result<()> {
-    use avatar_anim_gen::yaml_emit::quote_scalar;
-    use avatar_unity_yaml::{EditableUnityFile, parse_path};
-
+    if args.on < args.off {
+        bail!(
+            "--on ({}) is below --off ({}): between the two the layer would flip on and off forever",
+            args.on,
+            args.off
+        );
+    }
     if args.clips.len() < 2 {
         bail!("a puppet blend needs at least two --clip GUID@THRESHOLD children (e.g. @0 and @1)");
     }
@@ -153,137 +115,39 @@ pub fn puppet(args: &PuppetArgs) -> Result<()> {
     // ---- FX controller: parameter + layer entry + gated fragment documents.
     // Every edit is built and checked first; the files are only written once all of them succeed.
     let mut edits: Vec<(&Path, String)> = Vec::new();
-    let (mut fx, root) = load_for_edit(&args.controller, 91, "AnimatorController")?;
-    ensure_undeclared(
-        &fx,
-        root,
-        ("m_AnimatorParameters", "m_Name"),
-        &args.param,
-        &args.controller,
-    )?;
-
     let mut tree = BlendTree::analog_gesture(&menu_name, &args.param);
     for (guid, threshold) in &clips {
         tree = tree.clip(guid.clone(), *threshold);
     }
-    let mut ids = IdGen::new(&format!("{} puppet", args.param));
-    let (fragment, sm_id) = tree.to_gated_layer_fragment(&args.param, args.on, args.off, &mut ids);
-
-    // Split the fragment into its documents and refuse (astronomically unlikely) id collisions.
-    let frag = EditableUnityFile::parse(&format!(
-        "{}{}",
-        avatar_anim_gen::yaml_emit::UNITY_PREAMBLE,
-        fragment
-    ))?;
-    let frag_docs: Vec<(u32, i64, String)> = frag
-        .documents()
-        .iter()
-        .map(|d| {
-            (
-                d.class_id,
-                d.file_id,
-                frag.text()[d.body_range()].to_string(),
-            )
-        })
-        .collect();
-    for (_, id, _) in &frag_docs {
-        if fx.doc_by_file_id(*id).is_some() {
-            bail!("generated fileID {id} collides with an existing document; rename --param");
-        }
-    }
-
-    fx.append_sequence_item(
-        root,
-        &parse_path("m_AnimatorParameters"),
-        &format!(
-            "m_Name: {}
-m_Type: 1
-m_DefaultFloat: 0
-m_DefaultInt: 0
-m_DefaultBool: 0
-m_Controller: {{fileID: 0}}",
-            quote_scalar(&args.param)
-        ),
-    )?;
-    fx.append_sequence_item(
-        root,
-        &parse_path("m_AnimatorLayers"),
-        &format!(
-            "serializedVersion: 5
-m_Name: {}
-m_StateMachine: {{fileID: {sm_id}}}
-m_Mask: {{fileID: 0}}
-m_Motions: []
-m_Behaviours: []
-m_BlendingMode: 0
-m_SyncedLayerIndex: -1
-m_DefaultWeight: 1
-m_IKPass: 0
-m_SyncedLayerAffectsTiming: 0
-m_Controller: {{fileID: 0}}",
-            quote_scalar(&layer_name)
-        ),
-    )?;
-    for (class_id, file_id, body) in &frag_docs {
-        fx.append_document(*class_id, *file_id, body)?;
-    }
-    edits.push((&args.controller, fx.into_string()));
+    let (fx, sm_id) = edit_file(&args.controller, |text| {
+        graft_layer(
+            text,
+            &layer_name,
+            &AnimatorParameter::float(&args.param),
+            args.default_value,
+            &format!("{} puppet", args.param),
+            |ids| tree.to_gated_layer_fragment(&args.param, args.on, args.off, ids),
+        )
+    })?;
+    edits.push((&args.controller, fx));
 
     // ---- Expression parameters asset.
     if let Some(path) = &args.parameters {
-        let (mut f, doc) = load_for_edit(path, 114, "MonoBehaviour")?;
-        ensure_undeclared(&f, doc, ("parameters", "name"), &args.param, path)
+        let parameter = ExpressionParamSpec::float(&args.param)
+            .saved(!args.unsaved)
+            .default_value(args.default_value);
+        let (text, _) = edit_file(path, |text| graft_expression_parameter(text, &parameter))
             .context("--parameters (omit it if the parameter is already set up)")?;
-        f.append_sequence_item(
-            doc,
-            &parse_path("parameters"),
-            &format!(
-                "name: {}
-valueType: 1
-saved: {}
-defaultValue: {}
-networkSynced: 1",
-                quote_scalar(&args.param),
-                (!args.unsaved) as i32,
-                args.default_value
-            ),
-        )?;
-        edits.push((path, f.into_string()));
+        edits.push((path, text));
     }
 
     // ---- Expression menu asset.
     if let Some(path) = &args.menu {
-        let (mut f, doc) = load_for_edit(path, 114, "MonoBehaviour")?;
-        let controls = parse_path("controls");
-        let count = f
-            .sequence_len(doc, &controls)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if count >= MAX_MENU_CONTROLS {
-            bail!(
-                "{} already has {count} controls and a VRChat expressions menu holds at most \
-                 {MAX_MENU_CONTROLS}; add the dial to a sub-menu instead",
-                path.display()
-            );
-        }
-        f.append_sequence_item(
-            doc,
-            &controls,
-            &format!(
-                "name: {}
-icon: {{fileID: 0}}
-type: 203
-parameter:
-  name: ''
-value: 1
-subMenu: {{fileID: 0}}
-subParameters:
-- name: {}
-labels: []",
-                quote_scalar(&menu_name),
-                quote_scalar(&args.param)
-            ),
-        )?;
-        edits.push((path, f.into_string()));
+        let control = MenuControlSpec::radial(&menu_name, &args.param);
+        edits.push((
+            path,
+            edit_file(path, |text| graft_menu_control(text, &control))?,
+        ));
     }
 
     let files: Vec<(&Path, &str)> = edits.iter().map(|(p, t)| (*p, t.as_str())).collect();
@@ -773,8 +637,8 @@ pub fn clip(args: &ClipArgs) -> Result<()> {
         ));
     }
 
-    let mut ids = IdGen::new(&args.name);
-    let clip_id = ids.alloc();
+    // Whatever plays this clip is told only its GUID (`--clip GUID@…`) and assumes this fileID.
+    let clip_id = CLIP_MAIN_FILE_ID;
     let yaml = clip.to_unity_yaml(clip_id);
     // See `blendtree`: under `--json` the YAML lives in the report; only emit separately for `-o`.
     let wrote = if args.output.is_some() || !args.json {
@@ -809,8 +673,8 @@ pub(crate) fn parse_clip_spec(spec: &str) -> Result<(String, f32)> {
         .rsplit_once('@')
         .with_context(|| format!("clip '{spec}' must be GUID@THRESHOLD, e.g. 1a2b...@0.0"))?;
     let threshold: f32 = finite(thr).map_err(|e| anyhow!("threshold {e} in clip '{spec}'"))?;
-    if guid.is_empty() {
-        bail!("clip '{spec}' has an empty guid");
+    if guid.len() != 32 || !guid.chars().all(|c| c.is_ascii_hexdigit()) {
+        bail!("clip '{spec}': '{guid}' is not a 32-hex-char Unity guid (see the clip's .meta)");
     }
     Ok((guid.to_string(), threshold))
 }
@@ -837,10 +701,12 @@ mod tests {
         for bad in ["nan", "inf", "1e39"] {
             assert!(parse_param_spec(&format!("X:float:{bad}")).is_err());
             assert!(parse_control_spec(&format!("Hat:Hat:{bad}"), "toggle").is_err());
-            assert!(parse_clip_spec(&format!("abc@{bad}")).is_err());
+            assert!(parse_clip_spec(&format!("{}@{bad}", "a".repeat(32))).is_err());
             assert!(parse_blendshape_spec(&format!("Body:Smile:{bad}")).is_err());
         }
-        assert_eq!(parse_clip_spec("abc@0.5").unwrap().1, 0.5);
+        let guid = "a".repeat(32);
+        assert_eq!(parse_clip_spec(&format!("{guid}@0.5")).unwrap().1, 0.5);
+        assert!(parse_clip_spec("abc@0.5").is_err(), "not a guid");
     }
     use crate::Command;
     use crate::cmd::testutil::{TempDir, parse};
@@ -939,7 +805,7 @@ mod tests {
         let a = Assets::new(8);
         let before = a.contents();
         let e = a.puppet("Blink", &[]).unwrap_err();
-        assert!(e.to_string().contains('8'), "{e}");
+        assert!(format!("{e:#}").contains("at most 8"), "{e:#}");
         assert_eq!(a.contents(), before);
         Assets::new(7).puppet("Blink", &[]).unwrap();
     }
@@ -955,6 +821,30 @@ mod tests {
         // Already in the expression parameters only.
         let e = a.puppet("Other", &[]).unwrap_err();
         assert!(format!("{e:#}").contains("already declared"), "{e:#}");
+        assert_eq!(a.contents(), before);
+    }
+
+    #[test]
+    fn puppet_refuses_a_gate_that_would_flicker() {
+        let a = Assets::new(0);
+        let before = a.contents();
+        assert!(a.puppet("Blink", &["--on", "0.1", "--off", "0.5"]).is_err());
+        assert_eq!(a.contents(), before);
+    }
+
+    /// The dial's 8 bits would take the avatar past what VRChat syncs.
+    #[test]
+    fn puppet_refuses_to_overrun_the_sync_budget() {
+        let a = Assets::new(0);
+        let mut full = ExpressionParams::new("P");
+        for i in 0..31 {
+            full = full.parameter(ExpressionParamSpec::float(format!("f{i}")));
+        }
+        full = full.parameter(ExpressionParamSpec::bool("b"));
+        std::fs::write(&a.parameters, full.to_unity_yaml(11400000)).unwrap();
+        let before = a.contents();
+        let e = format!("{:#}", a.puppet("Blink", &[]).unwrap_err());
+        assert!(e.contains("249 of 256"), "{e}");
         assert_eq!(a.contents(), before);
     }
 

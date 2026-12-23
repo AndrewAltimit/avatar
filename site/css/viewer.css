@@ -30,6 +30,7 @@
   display: block;
 }
 .av-canvas { touch-action: none; outline: none; }
+.av-canvas:focus-visible { outline: 2px solid var(--accent, #58c4b3); outline-offset: -3px; }
 
 /* --- toolbar --------------------------------------------------------------- */
 .av-toolbar {

@@ -76,8 +76,8 @@ Crate dirs are unprefixed; package names `avatar-<slug>`; lib names `avatar_<slu
 **Runtime**
 - `avatar-osc` — `rosc`-backed VRChat OSC parameter protocol: `/avatar/parameters/*`, `/input/*` axes
   & buttons (reset-to-zero), `/avatar/change`, split pure-codec + UDP `ParamClient`, plus offline
-  OSCQuery avatar-config (`AvatarConfig`) parsing. **[built: M5 — library + `avatar osc` CLI; live
-  OSCQuery discovery next]**
+  OSCQuery avatar-config (`AvatarConfig`) parsing. **[built: M5 — library + `avatar osc` CLI incl.
+  OSCQuery discovery; a check against a running VRChat is pending]**
 - `avatar-osc-gestures` — daemon mapping controller trigger analog → fractional gesture weights →
   OSC. The "Vive advanced controls" feature. Glam-free `AnalogSource` + pure `HandMapping` (deadzone)
   + change-detecting `GestureDaemon`; demo trigger sweep headless, OpenXR input backend on-device.
@@ -141,11 +141,11 @@ Locked to the `legend-of-legaia-re` style — see `CLAUDE.md`. Addition vs. Lega
 
 ## 8. Risks
 
-1. **FBX write-back** (was the biggest). **Resolved in M3.** `fbxcel` 0.9's `writer` feature gives a
-   mutable tree + binary serializer (`Writer::write_tree`/`finalize`); `avatar-fbx`'s `FbxDocument`
-   loads, edits by object id, and writes back. Proven by round-trip tests, including an
-   `AVATAR_SAMPLE_FBX`-gated apply-on-a-real-Mixamo-FBX test. Residual: final acceptance is a manual
-   Unity import. Note `write_tree` re-emits arrays uncompressed (larger files, semantically fine).
+1. **FBX write-back** (was the biggest). **Resolved.** `avatar-fbx`'s `FbxDocument` edits by object id
+   and writes by patching the original bytes, so everything it wasn't asked to change survives. The M3
+   version serialized through `fbxcel`'s `write_tree`, whose placeholder footer made Autodesk's FBX SDK
+   refuse every file; output is now checked against the SDK (`docs/reference/armature-repair.md`).
+   Residual: final acceptance is a manual Unity import.
    The Blender-headless fallback is reserved for mutations that *require* re-transforming geometry
    (scale/orientation normalization), which M3 deliberately flags rather than applies.
 2. **UnityYAML round-trip + `.meta` GUIDs.** Read/lint low-risk; *generating whole assets* needs
@@ -212,6 +212,8 @@ Locked to the `legend-of-legaia-re` style — see `CLAUDE.md`. Addition vs. Lega
   (On/Off clips + two-state FX controller + params + menu + guid-pinning `.meta` sidecars — the
   end-to-end authoring loop), all also exposed as non-writing MCP tools (`avatar_gen_*`). The typed
   `AnimationClip` reader landed in `avatar-unity-asset` (feeding lint's clip rules `VRC046`–`VRC049`).
+  `avatar toggle --controller` adds a toggle to an avatar's existing FX/params/menu; an in-editor check
+  is outstanding.
   Remaining: typed material/scene in `avatar-unity-asset`. Behaviour: `docs/reference/anim-gen.md`.
 - **M5 — OSC runtime.** 🟡 *Library + CLI landed.* `avatar-osc` implements VRChat's OSC parameter
   protocol (`/avatar/parameters`, `/input`, `/avatar/change`) as a pure codec + non-blocking UDP
@@ -219,8 +221,8 @@ Locked to the `legend-of-legaia-re` style — see `CLAUDE.md`. Addition vs. Lega
   send|input|monitor|change|query`. The **analog-gesture daemon** `avatar-osc-gestures` (the "Vive
   advanced controls on any hardware" feature) maps a controller trigger → gesture + weight with a
   glam-free `AnalogSource`, a pure deadzoned `HandMapping`, and change-detected sends — driven by
-  `avatar osc gestures` (a synthetic demo sweep headless). Remaining: live OSCQuery (HTTP/mDNS)
-  discovery and the daemon's on-device OpenXR input backend. Behaviour:
+  `avatar osc gestures` (a synthetic demo sweep headless). OSCQuery
+  discovery (`avatar osc discover`) is in. Remaining: the daemon's on-device OpenXR input backend. Behaviour:
   `docs/reference/osc-runtime.md`.
 
 ### Performance stats (built) — `avatar stats`

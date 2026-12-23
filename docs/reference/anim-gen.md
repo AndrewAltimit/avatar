@@ -247,8 +247,9 @@ gesture, so the same Neutral→eyes-closed blend the Fist state plays became an 
 
 All three edits are built and checked before any file is written. The command refuses, changing
 nothing, if a file is missing or unreadable, if the parameter is already declared in the controller or
-the parameters asset (exact name; omit `--parameters` if it is already set up there), or if the menu
-already has VRChat's maximum of 8 controls.
+the parameters asset (exact name; omit `--parameters` if it is already set up there), if the layer or
+control name is taken, if the menu already has VRChat's maximum of 8 controls, if the parameter would
+take the avatar past 256 synced bits, or if `--on` is below `--off` (the layer would flip forever).
 
 ### 5. The toggle bundle (`avatar toggle`) — the end-to-end composite
 
@@ -283,7 +284,8 @@ Seven subcommands in `avatar-cli` (`cmd/anim_gen.rs`, `cmd/toggle.rs`) drive the
 | `avatar toggle --name N [--toggle PATH]… [--blendshape PATH:SHAPE:VALUE]… -o DIR` | the ten-file toggle bundle above | `--param`, `--menu-label`, `--unsaved`, `--default-on` |
 
 `avatar toggle` writes into a *directory* (`-o DIR`, created if missing); the overwrite check runs
-across the whole bundle before any file is written, so a partial bundle is never left behind. `--name`
+across the whole bundle before any file is written, so a partial bundle is never left behind. (With
+`--controller` it edits the avatar's own assets instead: §5b.) `--name`
 starts every file name, so it is refused if it is not a valid one on Windows (`<>:"/\|?*`, control
 characters, a trailing dot or space, `CON`/`NUL`/`COM1`/…); `--param` and `--menu-label` take any text.
 
@@ -303,6 +305,34 @@ Shared flags on the five single-asset emitters (`clip`/`blendtree`/`controller`/
   `--json`, `-o` still controls where the YAML asset is written; the JSON report is the stdout
   channel. The schema of these reports is informal (they are `serde_json` objects); the *report
   crates'* schemas are published via `avatar schema` (see [CLI README](../../crates/cli/README.md)).
+
+### 5b. A toggle in the avatar you already have (`avatar toggle --controller`)
+
+```sh
+avatar toggle --name Hat --toggle Armature/Hips/Spine/Chest/Neck/Head/Hat \
+  --controller FX.controller --parameters Parameters.asset --menu Menu.asset          # look
+avatar toggle … --force                                                                # do it
+```
+
+With `--controller` nothing has to be merged by hand (`avatar_anim_gen::graft_toggle`): the layer and
+its `Bool` go into the FX controller, the parameter into `--parameters`, a Toggle control into `--menu`
+(which may be a sub-menu). The only new files are the On and Off clips with their `.meta`s, written next
+to the controller or into `-o DIR`. The edits are made in place, so without `--force` the command only
+checks them and says what it would write. `--json` reports the same, with what is left `to_do` if
+`--parameters` or `--menu` was not given.
+
+- **Write Defaults** follow the controller: on if most of its states have it on (states playing a Direct
+  blend tree aren't counted), else off. `--write-defaults on|off` overrides. The Off clip writes every
+  property back, so the toggle works either way.
+- **Refused, changing nothing:** a parameter, layer or control name that is taken; a ninth control; more
+  than 256 synced bits; an asset of the wrong kind; a different clip already at the clip's path (even
+  with `--force`, which is about the assets you named).
+- **Ids** are derived from the names; if one is taken in the controller, the layer's ids are derived
+  again. Clip GUIDs also depend on the controller's own GUID, so two avatars in one project can both
+  have a `Hat`.
+
+`graft_layer`, `graft_expression_parameter` and `graft_menu_control` are the pieces, shared with
+`puppet`; each takes an asset's text and returns the edited text.
 
 ## The fileID strategy
 

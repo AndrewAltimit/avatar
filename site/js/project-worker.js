@@ -19,7 +19,7 @@ self.onmessage = async ({ data }) => {
   try {
     post({ progress: 'Loading the checker…' });
     const wasm = await import(new URL('../wasm/avatar_web_analyzer.js' + V, import.meta.url).href);
-    await wasm.default();
+    await wasm.default({ module_or_path: new URL('../wasm/avatar_web_analyzer_bg.wasm' + V, import.meta.url) });
     checker = new wasm.ProjectChecker();
 
     if (data.sample) checker.add_sample();

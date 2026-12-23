@@ -1,9 +1,9 @@
-//! `avatar osc send|input|capture` against a loopback socket, and how the binary behaves when its
+//! `avatar osc send|input|capture|discover` against a loopback socket, and how the binary behaves when its
 //! output has nowhere to go. No VRChat and no mDNS: captures run with `--no-advertise`.
 
 use std::fs::File;
-use std::io::{BufRead as _, BufReader, Read as _};
-use std::net::UdpSocket;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, UdpSocket};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -61,6 +61,95 @@ fn osc_send_types_values_as_documented() {
 fn osc_input_accepts_a_negative_axis() {
     let message = sent_by(&["input", "Vertical", "-1"]);
     assert!(ends_with(&message, 'f', &(-1f32).to_be_bytes()));
+}
+
+/// `avatar osc <args>`, which must succeed; its output.
+fn osc(args: &[&str]) -> std::process::Output {
+    let out = Command::new(AVATAR).arg("osc").args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {out:?}");
+    out
+}
+
+#[test]
+fn osc_reports_what_it_actually_does() {
+    let clamped = osc(&["input", "Vertical", "5", "--port", "9"]);
+    assert_eq!(clamped.stdout, b"sent /input/Vertical = 1\n");
+    // Port 0 means "any": the one it got is what a sender needs to know.
+    let args = ["capture", "--no-advertise", "--port", "0", "--seconds", "0"];
+    let stderr = String::from_utf8(osc(&args).stderr).unwrap();
+    assert!(!stderr.contains("127.0.0.1:0 "), "got: {stderr}");
+}
+
+/// What VRChat's OSCQuery server is documented to serve, with a hostile parameter name.
+const HOST_INFO: &str = r#"{"NAME":"VRChat-Client-1A2B","OSC_IP":"127.0.0.1","OSC_PORT":9000,"OSC_TRANSPORT":"UDP","EXTENSIONS":{"ACCESS":true,"VALUE":true}}"#;
+const TREE: &str = r#"{"DESCRIPTION":"root node","FULL_PATH":"/","ACCESS":0,"CONTENTS":{
+    "tracking":{"FULL_PATH":"/tracking/x","TYPE":"fff","ACCESS":2},
+    "avatar":{"FULL_PATH":"/avatar","ACCESS":0,"CONTENTS":{
+        "change":{"FULL_PATH":"/avatar/change","TYPE":"s","ACCESS":3,"VALUE":["avtr_1"]},
+        "parameters":{"FULL_PATH":"/avatar/parameters","ACCESS":0,"CONTENTS":{
+            "Hat":{"FULL_PATH":"/avatar/parameters/Hat","TYPE":"T","ACCESS":3,"VALUE":[false]},
+            "bad":{"FULL_PATH":"/avatar/parameters/\u001b[2J","TYPE":"i","ACCESS":1,"VALUE":[7]}}}}}}}"#;
+
+/// Run `osc discover --port` against a server of the two documents above.
+fn discover(args: &[&str]) -> String {
+    let http = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = http.local_addr().unwrap().port().to_string();
+    let server = std::thread::spawn(move || {
+        for _ in 0..2 {
+            let (mut conn, _) = http.accept().unwrap();
+            let mut head = Vec::new();
+            let mut byte = [0u8];
+            while !head.ends_with(b"\r\n\r\n") {
+                conn.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let body = if head.starts_with(b"GET /?HOST_INFO ") {
+                HOST_INFO
+            } else {
+                TREE
+            };
+            let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+            conn.write_all((head + body).as_bytes()).unwrap();
+        }
+    });
+    let out = osc(&[&["discover", "--port", &port], args].concat());
+    server.join().unwrap();
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn osc_discover_reads_live_parameters() {
+    let json: serde_json::Value = serde_json::from_str(&discover(&["--json"])).unwrap();
+    assert_eq!(json["services"][0]["name"], "VRChat-Client-1A2B");
+    assert_eq!(json["services"][0]["vrchat"], true);
+    assert_eq!(json["services"][0]["osc"], "127.0.0.1:9000");
+    assert_eq!(json["selected"]["avatar"], "avtr_1");
+    let params = json["selected"]["parameters"].as_array().unwrap();
+    assert_eq!(params.len(), 2, "only avatar parameters: {params:?}");
+    let expected = serde_json::json!({
+        "name": "Hat", "full_path": "/avatar/parameters/Hat", "type": "T",
+        "readable": true, "writable": true, "value": false,
+    });
+    assert_eq!(params[0], expected);
+
+    let text = discover(&[]);
+    assert!(text.contains("VRChat-Client-1A2B") && text.contains("avatar avtr_1"));
+    assert!(text.contains("false") && !text.contains('\u{1b}'), "{text}");
+}
+
+#[test]
+fn osc_discover_reports_a_port_nobody_serves() {
+    let port = {
+        let s = TcpListener::bind("127.0.0.1:0").unwrap();
+        s.local_addr().unwrap().port().to_string()
+    };
+    let out = Command::new(AVATAR)
+        .args(["osc", "discover", "--port", &port])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("no OSCQuery service at"), "got: {stderr}");
 }
 
 #[test]

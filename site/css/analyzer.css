@@ -37,19 +37,19 @@
 }
 :root[data-theme="light"] {
   --an-rank-poor:      #a85f1e;
-  --an-bone-spine:     #a07a08;
-  --an-bone-head:      #b85e1a;
-  --an-bone-left:      #0f8a7a;
-  --an-bone-right:     #b0417a;
+  --an-bone-spine:     #866505;
+  --an-bone-head:      #9a4d12;
+  --an-bone-left:      #0b7466;
+  --an-bone-right:     #a83a72;
   --an-bone-unmapped:  #6e7681;
 }
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
     --an-rank-poor:      #a85f1e;
-    --an-bone-spine:     #a07a08;
-    --an-bone-head:      #b85e1a;
-    --an-bone-left:      #0f8a7a;
-    --an-bone-right:     #b0417a;
+    --an-bone-spine:     #866505;
+    --an-bone-head:      #9a4d12;
+    --an-bone-left:      #0b7466;
+    --an-bone-right:     #a83a72;
     --an-bone-unmapped:  #6e7681;
   }
 }
@@ -176,7 +176,7 @@ body.an-page .content { max-width: 1480px; }
 
 /* ---------- Rig: bone tree ---------- */
 .an-rig-layout { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); gap: 1.2rem; }
-@media (max-width: 900px) { .an-rig-layout { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .an-rig-layout { grid-template-columns: minmax(0, 1fr); } }
 
 .an-tree-toolbar { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; margin-bottom: 0.4rem; }
 .an-tree-toolbar input {
@@ -260,6 +260,7 @@ body.an-page .content { max-width: 1480px; }
 .an-check.an-missing-required { color: var(--text); }
 .an-check.an-missing-recommended .an-check-mark { color: var(--an-rank-medium); }
 .an-check.an-missing-optional .an-check-mark { color: var(--text-dim); }
+button.an-check { background: none; border: 0; padding: 0; text-align: left; }
 .an-check.an-clickable { cursor: pointer; }
 .an-check.an-clickable:hover { color: var(--accent); }
 .an-check-req { font-size: 0.62rem; color: var(--text-dim); }
@@ -301,13 +302,11 @@ body.an-page .content { max-width: 1480px; }
   background: var(--an-tick);
 }
 .an-meter-tick-label {
-  position: absolute; top: 14px; transform: translateX(-50%);
+  position: absolute; top: 14px; left: 0;   /* analyzer.js places the ones that fit */
   font-family: var(--font-mono); font-size: 0.62rem; color: var(--text-dim);
   white-space: nowrap; line-height: 1;
 }
-.an-meter-tick-label.an-tick-first { transform: none; }
-.an-meter-tick-label.an-tick-last { transform: translateX(-100%); }
-.an-meter-tick-label.an-tick-hidden { display: none; }
+.an-meter-tick-label.an-tick-hidden { visibility: hidden; }
 .an-meter-tick[data-rank="excellent"] { background: var(--an-rank-excellent); }
 .an-meter-tick[data-rank="good"]      { background: var(--an-rank-good); }
 .an-meter-tick[data-rank="medium"]    { background: var(--an-rank-medium); }
@@ -388,9 +387,7 @@ th.an-num { text-align: right; }
   #drop:has(#an-panel-blendshapes:not([hidden]) .an-bs-slider) > .an-viewer { position: sticky; top: 0; z-index: 5; }
 }
 @media (min-height: 501px) and (max-width: 880px) {
-  #drop:has(#an-panel-blendshapes:not([hidden]) .an-bs-slider) > .an-viewer { height: 48vh; min-height: 260px; }
-  /* The stuck view slides under the fixed menu button: put the shortest button group there, indented. */
-  #drop:has(#an-panel-blendshapes:not([hidden]) .an-bs-slider) > .an-viewer .av-tb-group:last-child { order: -1; margin-left: 40px; }
+  #drop:has(#an-panel-blendshapes:not([hidden]) .an-bs-slider) > .an-viewer { top: var(--mobile-bar-h); height: 48vh; min-height: 260px; }
 }
 #an-panel-blendshapes :is(input, button) { scroll-margin-top: min(60vh, 660px); }
 .an-bs-slider.an-hidden-by-filter, .an-bs-group.an-hidden-by-filter, .an-bs-mesh.an-hidden-by-filter { display: none; }
@@ -405,8 +402,9 @@ th.an-num { text-align: right; }
 }
 
 @media (max-width: 720px) {
-  .an-meter-row { grid-template-columns: 3.6rem 1fr; }
-  .an-meter-rank { grid-column: 2; justify-self: start; }
+  .an-meter-row { grid-template-columns: 1fr auto; gap: 0.5rem 0.6rem; }
+  .an-meter-rank { grid-area: 1 / 2; }
+  .an-meter { grid-column: 1 / -1; }
   .an-bs-slider input { height: 2.2rem; }
 }
 
