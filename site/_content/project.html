@@ -1,4 +1,4 @@
-<!--HEAD: <link rel="stylesheet" href="css/analyzer.css"><link rel="stylesheet" href="css/project.css"><script type="module" src="js/project.js"></script> -->
+<!--HEAD: <link rel="stylesheet" href="css/analyzer.css"><link rel="stylesheet" href="css/project.css"><link rel="modulepreload" href="js/report.js"><script type="module" src="js/project.js"></script> -->
 <header class="page-header">
   <div class="breadcrumb"><a href="index.html">home</a> &middot; project checker</div>
   <h1>Project checker</h1>
@@ -21,11 +21,14 @@
       <span class="an-drop-sub">Unity's <code>Library</code> cache is skipped, so dropping the whole project is fine.</span></div>
     <input type="file" id="pc-file" accept=".unitypackage" multiple hidden>
     <input type="file" id="pc-dir" webkitdirectory multiple hidden>
+    <input type="file" id="pc-baseline" accept=".json" hidden>
   </div>
   <div class="an-toolbar">
     <button type="button" class="an-btn an-btn-primary" id="pc-sample">Try a sample project</button>
     <button type="button" class="an-btn" id="pc-pick-dir">Choose project folder&hellip;</button>
     <button type="button" class="an-btn" id="pc-download" hidden>Download report JSON</button>
+    <button type="button" class="an-btn" id="pc-markdown" hidden>Copy as Markdown</button>
+    <button type="button" class="an-btn" id="pc-compare" hidden>Compare with a saved report&hellip;</button>
     <span class="an-fineprint" id="pc-status" role="status" aria-live="polite"></span>
   </div>
   <div id="pc-results"></div>
@@ -45,6 +48,16 @@
     A package often leaves out files its assets point to, such as shaders or SDK assets. Those show up as
     missing references even though they exist in the original project; drop the project folder for the
     complete picture. To inspect one model in 3D, use the <a href="analyzer.html">avatar inspector</a>.
+  </p>
+</section>
+
+<section class="doc-section" id="compare">
+  <h2>Before and after</h2>
+  <p>
+    Fix something in Unity, then drop the same project again: the report starts with the problems that
+    went away, the ones that are new, and every performance metric that moved. To compare across days,
+    download the report JSON now and pick it later with <em>Compare with a saved report</em>.
+    <em>Copy as Markdown</em> puts a shorter version on the clipboard for an issue or a chat message.
   </p>
 </section>
 

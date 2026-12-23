@@ -23,6 +23,10 @@
  *   python3 -m http.server -d site
  */
 
+// The generator's cache-busting query on this module's URL, passed on to what it imports.
+const V = new URL(import.meta.url).search;
+const { avatarMarkdown, copyOrSave, saveFile } = await import(new URL('./report.js' + V, import.meta.url).href);
+
 // ---------------------------------------------------------------------------
 // Static tables
 // ---------------------------------------------------------------------------
@@ -243,12 +247,13 @@ function collectIssues(report) {
   if (badPc) {
     const worst = s.stats.filter(m => m.pc === s.pc_overall).map(m => m.name);
     push('warn', `PC performance rank is ${RANKS[s.pc_overall]?.label ?? s.pc_overall}`,
-      'Driven by ', h('code', {}, worst.join(', ')), '. Very Poor avatars are hidden by default for many users; ',
+      'Driven by ', h('code', {}, worst.join(', ')), '. ',
+      s.pc_overall === 'VeryPoor' ? 'Anyone who raised their Minimum Displayed Performance Rank will not see it; ' : '',
       'see the Performance tab for how far each metric is over its tier.');
   }
   if (s.android_overall === 'VeryPoor') {
-    push('info', 'Not Android/Quest-eligible as-is',
-      'Android caps avatars at Poor (a Very Poor avatar cannot be uploaded for Quest). Driven by ',
+    push('info', 'Android/Quest rank is Very Poor',
+      'Android and Quest users cannot see a Very Poor avatar unless they pick Show Avatar on you. Driven by ',
       h('code', {}, s.stats.filter(m => m.android === 'VeryPoor').map(m => m.name).join(', ')), '.');
   }
   const bs = report.blendshapes || [];
@@ -305,7 +310,7 @@ function renderOverview(report, issues) {
     const icons = { error: '✕', warn: '!', info: 'i' };
     out.append(h('ul', { class: 'an-issues' }, issues.map(i =>
       h('li', { class: 'an-issue-item an-sev-' + i.sev },
-        h('span', { class: 'an-issue-icon', 'aria-label': i.sev }, icons[i.sev]),
+        h('span', { class: 'an-issue-icon', role: 'img', 'aria-label': { error: 'Error', warn: 'Warning', info: 'Note' }[i.sev] }, icons[i.sev]),
         h('span', { class: 'an-issue-title' }, i.title),
         h('span', { class: 'an-issue-body' }, i.body)))));
   }
@@ -343,15 +348,37 @@ function renderRig(report, ctx) {
   }
   const rowById = new Map();
   ctx.rowById = rowById;
+  // One row at a time is in the tab order; the arrow keys move between rows.
+  let focusable = null;
+  const setFocusable = row => {
+    if (focusable) focusable.tabIndex = -1;
+    focusable = row;
+    row.tabIndex = 0;
+  };
+  const moveTo = row => row?.focus();
+  const setCollapsed = (li, collapsed) => {
+    li.classList.toggle('an-collapsed', collapsed);
+    const row = li.querySelector(':scope > .an-tree-row');
+    row.setAttribute('aria-expanded', String(!collapsed));
+    row.querySelector('.an-tree-toggle').textContent = collapsed ? '▸' : '▾';
+  };
+  // After folding or filtering, the tabbable row may have disappeared: fall back to the first shown.
+  const keepFocusable = () => {
+    if (focusable?.getClientRects().length) return;
+    const row = [...tree.querySelectorAll('.an-tree-row')].find(r => r.getClientRects().length);
+    if (row) setFocusable(row);
+  };
   const buildList = (list, depth) => {
-    const ul = h('ul', { role: depth ? 'group' : 'tree' });
+    // Rows carry the tree roles (they take focus); the nested lists are layout only.
+    const ul = h('ul', { role: 'none' });
     for (const n of list) {
       const kids = children.get(n.id) || [];
       const fam = boneFamily(n);
-      const li = h('li', { role: 'treeitem', 'aria-expanded': kids.length ? 'true' : null });
+      const li = h('li', { role: 'none' });
       const toggle = h('button', { type: 'button', class: 'an-tree-toggle' + (kids.length ? '' : ' an-leaf'),
-        'aria-label': 'collapse', tabindex: '-1' }, '▾');
-      const row = h('div', { class: 'an-tree-row' + (n.bone_like ? '' : ' an-not-bone'), tabindex: '0',
+        'aria-hidden': 'true', tabindex: '-1' }, '▾');
+      const row = h('div', { class: 'an-tree-row' + (n.bone_like ? '' : ' an-not-bone'), tabindex: '-1',
+        role: 'treeitem', 'aria-level': depth + 1, 'aria-selected': 'false', 'aria-expanded': kids.length ? 'true' : null,
         style: `--depth:${depth}`, dataset: { id: String(n.id) } },
         toggle,
         h('span', { class: 'an-dot an-fam-' + fam, title: n.bone_like ? fam : 'not a bone' }),
@@ -360,16 +387,24 @@ function renderRig(report, ctx) {
         kids.length ? h('span', { class: 'an-tree-meta' }, kids.length) : null);
       toggle.addEventListener('click', e => {
         e.stopPropagation();
-        const c = li.classList.toggle('an-collapsed');
-        li.setAttribute('aria-expanded', c ? 'false' : 'true');
-        toggle.textContent = c ? '▸' : '▾';
+        setCollapsed(li, !li.classList.contains('an-collapsed'));
+        if (!focusable.getClientRects().length) setFocusable(row);
       });
       row.addEventListener('click', () => ctx.select(n.id, 'tree'));
       row.addEventListener('keydown', e => {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); ctx.select(n.id, 'tree'); }
         else if (e.key === 'ArrowLeft' && kids.length && !li.classList.contains('an-collapsed')) toggle.click();
         else if (e.key === 'ArrowRight' && kids.length && li.classList.contains('an-collapsed')) toggle.click();
+        else if (e.key === 'ArrowLeft') moveTo(li.parentElement.closest('li')?.querySelector('.an-tree-row'));
+        else if (['ArrowRight', 'ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) {
+          const rows = [...tree.querySelectorAll('.an-tree-row')].filter(r => r.getClientRects().length);
+          const at = rows.indexOf(row);
+          moveTo(e.key === 'Home' ? rows[0] : e.key === 'End' ? rows[rows.length - 1]
+            : e.key === 'ArrowUp' ? rows[at - 1] : e.key === 'ArrowDown' || kids.length ? rows[at + 1] : null);
+        } else return;
+        e.preventDefault();
       });
+      row.addEventListener('focus', () => setFocusable(row));
       rowById.set(n.id, { row, li, node: n });
       li.append(row);
       if (kids.length) li.append(buildList(kids, depth + 1));
@@ -377,23 +412,24 @@ function renderRig(report, ctx) {
     }
     return ul;
   };
-  const tree = h('div', { class: 'an-tree' });
+  const tree = h('div', { class: 'an-tree', role: 'tree', 'aria-label': 'Bones' });
   const frag = document.createDocumentFragment();
   frag.append(buildList(roots, 0));
   tree.append(frag);
+  const firstRow = tree.querySelector('.an-tree-row');
+  if (firstRow) setFocusable(firstRow);
 
   const filter = h('input', { type: 'search', placeholder: 'Filter bones…', 'aria-label': 'Filter bones' });
   const setAll = collapsed => {
     for (const { li } of rowById.values()) {
       if (!li.querySelector(':scope > ul')) continue;
-      li.classList.toggle('an-collapsed', collapsed);
-      li.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
-      li.querySelector(':scope > .an-tree-row > .an-tree-toggle').textContent = collapsed ? '▸' : '▾';
+      setCollapsed(li, collapsed);
     }
+    keepFocusable();
   };
   filter.addEventListener('input', () => {
     const q = filter.value.trim().toLowerCase();
-    if (!q) { for (const { row } of rowById.values()) row.classList.remove('an-hidden-by-filter'); return; }
+    if (!q) { for (const { row } of rowById.values()) row.classList.remove('an-hidden-by-filter'); keepFocusable(); return; }
     // Show matches and every ancestor of a match; expand everything so they're visible.
     const keep = new Set();
     for (const n of nodes) {
@@ -404,6 +440,7 @@ function renderRig(report, ctx) {
     }
     setAll(false);
     for (const [id, { row }] of rowById) row.classList.toggle('an-hidden-by-filter', !keep.has(id));
+    keepFocusable();
   });
   left.append(
     h('h3', {}, `Bone tree `, h('span', { class: 'an-tab-count' }, `${nodes.length} nodes · ${a.bone_like_count} bone-like`)),
@@ -414,8 +451,7 @@ function renderRig(report, ctx) {
         setAll(true);
         for (const { li, node } of rowById.values()) if (node.humanoid) {
           let cur = li.parentElement?.closest('li');
-          while (cur) { cur.classList.remove('an-collapsed'); cur.setAttribute('aria-expanded', 'true');
-            cur.querySelector(':scope > .an-tree-row > .an-tree-toggle').textContent = '▾'; cur = cur.parentElement?.closest('li'); }
+          while (cur) { setCollapsed(cur, false); cur = cur.parentElement?.closest('li'); }
         }
       } }, 'Humanoid only')),
     tree,
@@ -445,7 +481,7 @@ function renderRig(report, ctx) {
       const req = REQUIRED.has(slot) ? 'required' : RECOMMENDED.has(slot) ? 'recommended' : 'optional';
       const cls = found ? 'an-found' : 'an-missing-' + req;
       const id = slotToId.get(slot);
-      const el = h('div', { class: 'an-check ' + cls + (id != null ? ' an-clickable' : ''),
+      const el = h(id != null ? 'button' : 'div', { type: id != null ? 'button' : null, class: 'an-check ' + cls + (id != null ? ' an-clickable' : ''),
         title: found ? `${slot} ← ${mapped[slot].join(', ')}` : `${slot}: ${req}, not found` },
         h('span', { class: 'an-check-mark', 'aria-hidden': 'true' }, found ? '✓' : req === 'required' ? '✕' : '○'),
         h('span', {}, slot),
@@ -461,7 +497,7 @@ function renderRig(report, ctx) {
   for (const side of ['left', 'right']) for (const f of FINGERS) {
     const hit = lowerNames.find(x => x.side === side && FINGER_TOKENS[f].some(t => x.l.includes(t)));
     const label = (side === 'left' ? 'Left' : 'Right') + f;
-    const el = h('div', { class: 'an-check ' + (hit ? 'an-found an-clickable' : 'an-missing-optional'), title: hit ? `${label} ← ${hit.n.name}` : `${label}: no bone named like it` },
+    const el = h(hit ? 'button' : 'div', { type: hit ? 'button' : null, class: 'an-check ' + (hit ? 'an-found an-clickable' : 'an-missing-optional'), title: hit ? `${label} ← ${hit.n.name}` : `${label}: no bone named like it` },
       h('span', { class: 'an-check-mark', 'aria-hidden': 'true' }, hit ? '✓' : '○'), h('span', {}, label));
     if (hit) el.addEventListener('click', () => ctx.select(hit.n.id, 'tree'));
     fingerGrid.append(el);
@@ -520,19 +556,29 @@ function meter(value, limits, rank) {
     if (last && last.v === v) last.names.push(RANK_ORDER[i]);
     else groups.push({ v, names: [RANK_ORDER[i]], rank: RANK_ORDER[i].toLowerCase() });
   });
-  let prevPct = -100;
-  groups.forEach((g, i) => {
+  groups.forEach(g => {
     const p = pct(g.v);
     track.append(h('div', { class: 'an-meter-tick', style: `left:${p}%`, 'data-rank': g.rank }));
     const label = `${g.names.map(n => n === 'VeryPoor' ? 'V.Poor' : n).join('/')} ≤ ${fmt(g.v)}`;
-    // Hide a label that would collide with the previous one (< ~16% of the track apart).
-    const hidden = p - prevPct < 16 && i > 0;
-    const first = p < 8, lastLbl = p > 92;
-    track.append(h('div', { class: 'an-meter-tick-label' + (hidden ? ' an-tick-hidden' : '') + (first ? ' an-tick-first' : lastLbl ? ' an-tick-last' : ''),
-      style: `left:${p}%` }, label));
-    if (!hidden) prevPct = p;
+    track.append(h('div', { class: 'an-meter-tick-label', dataset: { pct: p } }, label));
   });
   return track;
+}
+
+/** Centre each tick's label under it, kept inside the track; drop one that would run into the last. */
+function layoutTickLabels(track) {
+  const width = track.clientWidth;
+  if (!width) return;  // the panel is hidden; the observer fires again when it opens
+  const labels = [...track.querySelectorAll('.an-meter-tick-label')];
+  const widths = labels.map(l => l.offsetWidth);
+  let end = -Infinity;
+  labels.forEach((l, i) => {
+    const left = Math.max(0, Math.min(width - widths[i], width * l.dataset.pct / 100 - widths[i] / 2));
+    const fits = left > end + 6;
+    l.classList.toggle('an-tick-hidden', !fits);
+    l.style.left = left + 'px';
+    if (fits) end = left + widths[i];
+  });
 }
 
 function renderPerformance(report) {
@@ -544,7 +590,7 @@ function renderPerformance(report) {
     h('span', { class: 'an-fineprint' }, 'Worst of the measured metrics; an FBX can only be measured on geometry.')));
   out.append(h('div', { class: 'an-meter-legend' },
     RANK_ORDER.map(r => h('span', {}, h('span', { class: 'an-swatch-line', style: `background:var(--an-rank-${r.toLowerCase()})` }), RANKS[r].label)),
-    h('span', {}, 'bar = this file; ticks = the limit each tier allows (docs: performance-stats)')));
+    h('span', {}, 'bar = this file; ticks = ', h('a', { href: 'reference/performance-stats.html' }, 'the limit each tier allows'))));
 
   const meters = h('div', { class: 'an-meters' });
   for (const m of s.stats) {
@@ -562,6 +608,7 @@ function renderPerformance(report) {
     meters.append(card);
   }
   out.append(meters);
+  new ResizeObserver(() => meters.querySelectorAll('.an-meter').forEach(layoutTickLabels)).observe(meters);
 
   out.append(h('h3', {}, 'Table'));
   out.append(h('div', { class: 'table-wrap' }, h('table', {},
@@ -1136,7 +1183,7 @@ function renderBlendshapes(report, ctx) {
 
 function renderRaw(report) {
   const pre = h('pre', { class: 'an-json' });
-  const details = h('details', { class: 'an-details' }, h('summary', {}, 'Show the full report (same shape as avatar describe --json)'), pre);
+  const details = h('details', { class: 'an-details' }, h('summary', {}, 'Show the full report'), pre);
   // Pretty-print lazily — the report can be large.
   details.addEventListener('toggle', () => { if (details.open && !pre.textContent) pre.textContent = JSON.stringify(report, null, 2); }, { once: true });
   return h('div', {}, details);
@@ -1148,6 +1195,8 @@ function renderRaw(report) {
 
 function renderReport(report, ctx) {
   const issues = collectIssues(report);
+  ctx.issues = issues.map(i => ({ sev: i.sev, title: i.title,
+    text: i.body.flat(Infinity).map(b => b?.textContent ?? b ?? '').join('') }));  // before rendering moves the nodes
   const errors = issues.filter(i => i.sev !== 'info').length;
   const a = report.armature;
   const tabs = makeTabs([
@@ -1167,9 +1216,6 @@ function renderReport(report, ctx) {
 // Boot
 // ---------------------------------------------------------------------------
 
-// Cache-busting query the generator stamps on this module's URL; propagated to what we import.
-const V = (() => { try { return new URL(import.meta.url).search || ''; } catch (e) { return ''; } })();
-
 async function boot() {
   document.body.classList.add('an-page');
   const $ = id => document.getElementById(id);
@@ -1180,7 +1226,7 @@ async function boot() {
   let wasm = null;
   try {
     wasm = await import(new URL('../wasm/avatar_web_analyzer.js' + V, import.meta.url).href);
-    await wasm.default();
+    await wasm.default({ module_or_path: new URL('../wasm/avatar_web_analyzer_bg.wasm' + V, import.meta.url) });
     status.textContent = 'Analyzer loaded — drop a binary .fbx file, or try the sample.';
     sampleBtn.disabled = typeof wasm.sample_fbx !== 'function';
   } catch (e) {
@@ -1212,11 +1258,12 @@ async function boot() {
   ctx.select = (id, from) => {
     if (selectedId === id && from === 'tree') id = null;  // click again to clear
     selectedId = id;
-    for (const { row } of ctx.rowById.values()) row.classList.remove('an-selected');
+    for (const { row } of ctx.rowById.values()) { row.classList.remove('an-selected'); row.setAttribute('aria-selected', 'false'); }
     if (id != null) {
       const r = ctx.rowById.get(id);
       if (r) {
         r.row.classList.add('an-selected');
+        r.row.setAttribute('aria-selected', 'true');
         let cur = r.li.parentElement?.closest('li');
         while (cur) {
           if (cur.classList.contains('an-collapsed')) cur.querySelector(':scope > .an-tree-row > .an-tree-toggle').click();
@@ -1411,11 +1458,12 @@ async function boot() {
   $('an-another').addEventListener('click', () => input.click());
   $('an-download').addEventListener('click', () => {
     if (!ctx.report) return;
-    const blob = new Blob([JSON.stringify(ctx.report, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = h('a', { href: url, download: (ctx.fileName || 'avatar').replace(/\.fbx$/i, '') + '.report.json' });
-    document.body.append(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    saveFile(ctx.fileName.replace(/\.fbx$/i, '') + '.report.json', JSON.stringify(ctx.report, null, 2), 'application/json');
+  });
+  $('an-markdown').addEventListener('click', async () => {
+    if (!ctx.report) return;
+    status.textContent = await copyOrSave(avatarMarkdown(ctx.fileName, ctx.report, ctx.issues),
+      ctx.fileName.replace(/\.fbx$/i, '') + '.report.md');
   });
   $('an-screenshot').addEventListener('click', () => {
     if (!ctx.viewer) { status.textContent = 'No 3D view to screenshot.'; return; }
