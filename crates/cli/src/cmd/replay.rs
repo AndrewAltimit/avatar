@@ -13,7 +13,9 @@
 //! honoured, the current state's own `m_Transitions`, and conditions If/IfNot (bool),
 //! Greater/Less (float), Equals/NotEqual (int, rounded floats accepted). Transition durations
 //! are treated as instantaneous (a crossfade shorter than the inter-event gap either way);
-//! exit-time transitions are not modelled (ours set `m_HasExitTime: 0`).
+//! exit time is not modelled (ours set `m_HasExitTime: 0`), so a transition with no conditions, which
+//! waits for nothing else, is never followed; neither is a muted one. Parameters start at the
+//! controller's defaults, and chained transitions complete within one event.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -22,6 +24,7 @@ use anyhow::{Context, Result, bail};
 use avatar_unity_yaml::{UnityDocument, UnityFile, field_f64, field_i64};
 use clap::Args;
 use serde_json::json;
+use yaml_rust2::Yaml;
 
 #[derive(Args, Debug)]
 pub struct OscReplayArgs {
@@ -102,7 +105,67 @@ fn parse_transition(doc: &UnityDocument) -> Transition {
     }
 }
 
+impl Layer {
+    /// Where the layer ends up with `params` held, as the states entered on the way: the first valid
+    /// transition wins, Any-State (in order) before the state's own. Stops short of re-entering a
+    /// state, since a cycle would never settle.
+    fn settle(&self, from: i64, params: &HashMap<String, f64>) -> Vec<i64> {
+        let mut path = vec![from];
+        loop {
+            let current = path[path.len() - 1];
+            let next = self
+                .any_state
+                .iter()
+                .chain(&self.states[&current].transitions)
+                .find(|tr| {
+                    (tr.can_self || tr.dst != current)
+                        && self.states.contains_key(&tr.dst)
+                        && tr.conditions.iter().all(|c| c.holds(params))
+                });
+            match next {
+                Some(tr) if !path.contains(&tr.dst) => path.push(tr.dst),
+                _ => break,
+            }
+        }
+        path.remove(0);
+        path
+    }
+}
+
+/// The transitions a list of references names, without those that are never followed here: muted,
+/// or with no condition (waiting for exit time only).
+fn parse_transitions(refs: &Yaml, by_id: &HashMap<i64, &UnityDocument>) -> Vec<Transition> {
+    refs.as_vec()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| by_id.get(&field_i64(r, "fileID")?))
+        .filter(|doc| field_i64(&doc.body, "m_Mute").unwrap_or(0) == 0)
+        .map(|doc| parse_transition(doc))
+        .filter(|t| !t.conditions.is_empty())
+        .collect()
+}
+
+/// The controller's parameters at their default values.
+fn default_params(file: &UnityFile) -> HashMap<String, f64> {
+    let root = file.documents.iter().find(|d| d.class_id == 91);
+    let list = root.and_then(|d| d.body["m_AnimatorParameters"].as_vec());
+    list.into_iter()
+        .flatten()
+        .filter_map(|p| {
+            let default = match field_i64(p, "m_Type")? {
+                1 => "m_DefaultFloat",
+                3 => "m_DefaultInt",
+                4 => "m_DefaultBool",
+                _ => return None,
+            };
+            let name = p["m_Name"].as_str()?.to_string();
+            Some((name, field_f64(p, default)?))
+        })
+        .collect()
+}
+
 /// Parse the controller's layers (gesture-style: one SM each, Any-State + state transitions).
+/// Layers with nothing to simulate are left out.
 fn parse_layers(file: &UnityFile) -> Result<Vec<Layer>> {
     let by_id: HashMap<i64, &UnityDocument> =
         file.documents.iter().map(|d| (d.file_id, d)).collect();
@@ -122,14 +185,7 @@ fn parse_layers(file: &UnityFile) -> Result<Vec<Layer>> {
             continue;
         };
         let default_state = field_i64(&sm.body["m_DefaultState"], "fileID").unwrap_or(0);
-        let mut any_state = Vec::new();
-        if let Some(refs) = sm.body["m_AnyStateTransitions"].as_vec() {
-            for r in refs {
-                if let Some(t) = field_i64(r, "fileID").and_then(|id| by_id.get(&id)) {
-                    any_state.push(parse_transition(t));
-                }
-            }
-        }
+        let any_state = parse_transitions(&sm.body["m_AnyStateTransitions"], &by_id);
         let mut states = HashMap::new();
         if let Some(children) = sm.body["m_ChildStates"].as_vec() {
             for c in children {
@@ -144,14 +200,7 @@ fn parse_layers(file: &UnityFile) -> Result<Vec<Layer>> {
                     && doc.body["m_Motion"]["guid"].as_str().is_none()
                     && by_id.get(&motion_id).is_some_and(|d| d.class_id == 206))
                 .then_some(motion_id);
-                let mut transitions = Vec::new();
-                if let Some(refs) = doc.body["m_Transitions"].as_vec() {
-                    for r in refs {
-                        if let Some(t) = field_i64(r, "fileID").and_then(|id| by_id.get(&id)) {
-                            transitions.push(parse_transition(t));
-                        }
-                    }
-                }
+                let transitions = parse_transitions(&doc.body["m_Transitions"], &by_id);
                 states.insert(
                     id,
                     State {
@@ -161,6 +210,15 @@ fn parse_layers(file: &UnityFile) -> Result<Vec<Layer>> {
                     },
                 );
             }
+        }
+        if !states.contains_key(&default_state) {
+            // Empty layers are common; one that starts in a sub-state machine is a limitation.
+            if !states.is_empty() || default_state != 0 {
+                eprintln!(
+                    "note: layer '{name}' skipped: its default state is not at the top level"
+                );
+            }
+            continue;
         }
         layers.push(Layer {
             name,
@@ -215,8 +273,14 @@ pub fn replay(args: &OscReplayArgs) -> Result<()> {
         .collect();
 
     // Event-driven simulation across all layers sharing one parameter store.
-    let mut params: HashMap<String, f64> = HashMap::new();
-    let mut current: Vec<i64> = layers.iter().map(|l| l.default_state).collect();
+    let mut params = default_params(&file);
+    let mut current: Vec<i64> = layers
+        .iter()
+        .map(|l| {
+            let path = l.settle(l.default_state, &params);
+            path.last().copied().unwrap_or(l.default_state)
+        })
+        .collect();
     let mut visits: Vec<Visit> = Vec::new();
     // Seed a visit's blend range with the blend parameter's value *at entry* — a constant weight
     // sends no update events during the visit, but the state still plays at that value.
@@ -251,11 +315,14 @@ pub fn replay(args: &OscReplayArgs) -> Result<()> {
         .with_context(|| format!("reading {}", args.events.display()))?;
     let mut events = 0usize;
     let mut last_t = 0.0f64;
+    // A capture that was killed mid-write leaves a partial line, and the next session appends
+    // after it.
+    let mut skipped = 0usize;
     for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-        let e: serde_json::Value =
-            serde_json::from_str(line).with_context(|| format!("bad JSONL line: {line}"))?;
+        let e: serde_json::Value = serde_json::from_str(line).unwrap_or_default();
         let (Some(t), Some(name)) = (e["t"].as_f64(), e["name"].as_str()) else {
-            bail!("JSONL line missing t/name: {line}");
+            skipped += 1;
+            continue;
         };
         let v = &e["value"];
         let value = v
@@ -277,20 +344,7 @@ pub fn replay(args: &OscReplayArgs) -> Result<()> {
                 vis.blend_min = Some(vis.blend_min.map_or(value, |m: f64| m.min(value)));
                 vis.blend_max = Some(vis.blend_max.map_or(value, |m: f64| m.max(value)));
             }
-            // First valid transition wins: Any-State (in order), then the state's own.
-            let next = layer
-                .any_state
-                .iter()
-                .chain(state.transitions.iter())
-                .find(|tr| {
-                    (tr.can_self || tr.dst != current[i])
-                        && layer.states.contains_key(&tr.dst)
-                        && tr.conditions.iter().all(|c| c.holds(&params))
-                })
-                .map(|tr| tr.dst);
-            if let Some(dst) = next
-                && dst != current[i]
-            {
+            for dst in layer.settle(current[i], &params) {
                 visits[open[i]].leave = Some(t);
                 current[i] = dst;
                 let b = entry_blend(layer, dst, &params, &blend_param);
@@ -305,6 +359,12 @@ pub fn replay(args: &OscReplayArgs) -> Result<()> {
                 open[i] = visits.len() - 1;
             }
         }
+    }
+    if skipped > 0 {
+        if events == 0 {
+            bail!("{} has no capture events in it", args.events.display());
+        }
+        eprintln!("note: skipped {skipped} line(s) that are not complete events");
     }
     for &i in &open {
         visits[i].leave = Some(last_t);
@@ -411,20 +471,7 @@ mod tests {
         let mut params: HashMap<String, f64> = HashMap::new();
         let mut cur = l.default_state;
         let step = |params: &HashMap<String, f64>, cur: &mut i64| {
-            let state = &l.states[cur];
-            if let Some(dst) = l
-                .any_state
-                .iter()
-                .chain(state.transitions.iter())
-                .find(|tr| {
-                    (tr.can_self || tr.dst != *cur)
-                        && l.states.contains_key(&tr.dst)
-                        && tr.conditions.iter().all(|c| c.holds(params))
-                })
-                .map(|tr| tr.dst)
-            {
-                *cur = dst;
-            }
+            *cur = l.settle(*cur, params).last().copied().unwrap_or(*cur);
         };
         let name = |id: i64| l.states[&id].name.clone();
         assert_eq!(name(cur), "Neutral");

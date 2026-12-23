@@ -19,7 +19,8 @@
 //!   - `avatar schema [name]`             — JSON Schema for a `--json` report type (output contract)
 //!   - `avatar mcp serve`                 — expose the read/diagnose tools over MCP (stdio JSON-RPC)
 //!   - `avatar osc send|input|monitor …`  — drive / observe a running VRChat over OSC
-//!   - `avatar osc query <config.json>`   — list an avatar's parameters from its OSCQuery config
+//!   - `avatar osc query <config.json>`   — list an avatar's parameters from its OSC config
+//!   - `avatar osc discover`              — find a running VRChat over OSCQuery and read its live parameters
 //!   - `avatar osc gestures`              — run the analog-gesture daemon (demo trigger sweep)
 //!   - `avatar unitypackage info <pkg>`   — summarize a `.unitypackage` (contents, SDK, avatar/world)
 //!   - `avatar unitypackage list <pkg>`   — list a package's assets (path, guid, size)
@@ -267,6 +268,9 @@ fn run() -> Result<ExitCode> {
             cmd::osc::change(&args).map(|()| ExitCode::SUCCESS)
         }
         Command::Osc(OscCommand::Query(args)) => cmd::osc::query(&args).map(|()| ExitCode::SUCCESS),
+        Command::Osc(OscCommand::Discover(args)) => {
+            cmd::osc::discover(&args).map(|()| ExitCode::SUCCESS)
+        }
         Command::Osc(OscCommand::Gestures(args)) => {
             cmd::osc::gestures(&args).map(|()| ExitCode::SUCCESS)
         }

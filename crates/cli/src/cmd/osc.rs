@@ -1,10 +1,13 @@
 //! `avatar osc` — drive or observe a running VRChat avatar over OSC, and the analog-gesture daemon.
 
+use std::net::{SocketAddr, ToSocketAddrs as _};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use avatar_osc::{AvatarConfig, InputAxis, InputButton, ParamClient, ParamValue};
+use avatar_osc::{
+    AvatarConfig, AvatarParam, InputAxis, InputButton, OscValue, ParamClient, ParamValue, discover,
+};
 use clap::{Args, Subcommand};
 
 use crate::cmd::{parse_bool, parse_bool_opt};
@@ -23,8 +26,10 @@ pub enum OscCommand {
     Capture(OscCaptureArgs),
     /// Request VRChat switch avatars: `/avatar/change <blueprint-id>`.
     Change(OscChangeArgs),
-    /// Parse an avatar's OSCQuery config JSON and list its parameters (offline; no socket).
+    /// Parse an avatar's OSC config JSON and list its parameters (offline; no socket).
     Query(OscQueryArgs),
+    /// Find running OSCQuery services over mDNS, and show a VRChat client's live parameters.
+    Discover(OscDiscoverArgs),
     /// Run the analog-gesture daemon: map a controller trigger → `Gesture*`/`Gesture*Weight` over
     /// OSC. With no on-device input backend headless, this drives a synthetic demo trigger sweep.
     Gestures(OscGesturesArgs),
@@ -155,8 +160,8 @@ pub fn capture(args: &OscCaptureArgs) -> Result<()> {
         None => None,
     };
     eprintln!(
-        "capturing VRChat parameters on {}:{} for {}s — sweep the touchpad and trigger now (make sure OSC is enabled: Action Menu → Options → OSC)…",
-        args.host, args.port, args.seconds
+        "capturing VRChat parameters on {}:{listen_port} for {}s — sweep the touchpad and trigger now (make sure OSC is enabled: Action Menu → Options → OSC)…",
+        args.host, args.seconds
     );
     let mut cap = avatar_osc::capture::Capture::new();
     let start = Instant::now();
@@ -222,7 +227,7 @@ pub struct OscMonitorArgs {
 
 #[derive(Args, Debug)]
 pub struct OscQueryArgs {
-    /// Path to an avatar's OSCQuery config JSON (VRChat writes these under its OSC/ folder).
+    /// Path to an avatar's OSC config JSON (VRChat writes these under its OSC/ folder).
     path: PathBuf,
     /// Emit the parsed parameter list as JSON instead of a table.
     #[arg(long)]
@@ -307,6 +312,8 @@ pub fn input(args: &OscInputArgs) -> Result<()> {
             .value
             .parse()
             .with_context(|| format!("axis value '{}' must be a float in -1..1", args.value))?;
+        // The range VRChat accepts; reported as sent.
+        let v = v.clamp(-1.0, 1.0);
         client.send_axis(axis, v)?;
         println!("sent /input/{} = {v}", axis.name());
     } else if let Some(button) = InputButton::from_name(&args.name) {
@@ -364,24 +371,13 @@ pub fn monitor(args: &OscMonitorArgs) -> Result<()> {
     Ok(())
 }
 
-/// Parse an avatar's OSCQuery config JSON and list its `/avatar/parameters/*` entries.
+/// Parse an avatar's OSC config JSON and list its `/avatar/parameters/*` entries.
 pub fn query(args: &OscQueryArgs) -> Result<()> {
     let config = AvatarConfig::from_path(&args.path)?;
     let params: Vec<_> = config.avatar_parameters().collect();
 
     if args.json {
-        let view: Vec<_> = params
-            .iter()
-            .map(|p| {
-                serde_json::json!({
-                    "name": p.name,
-                    "full_path": p.full_path,
-                    "type": p.type_tag,
-                    "readable": p.access.is_readable(),
-                    "writable": p.access.is_writable(),
-                })
-            })
-            .collect();
+        let view: Vec<_> = params.iter().map(|p| param_json(p)).collect();
         println!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
@@ -392,7 +388,7 @@ pub fn query(args: &OscQueryArgs) -> Result<()> {
         return Ok(());
     }
 
-    println!("OSCQuery config: {}", config.name);
+    println!("OSC config: {}", config.name);
     println!("  {} avatar parameter(s):\n", params.len());
     let (h_name, h_type, h_access) = ("Parameter", "Type", "Access");
     println!("  {h_name:<36} {h_type:<6} {h_access}");
@@ -436,6 +432,253 @@ pub fn gestures(args: &OscGesturesArgs) -> Result<()> {
             daemon.run(&client, period)
         }
     }
+}
+
+/// The schema part of a parameter's JSON.
+fn param_json(p: &AvatarParam) -> serde_json::Value {
+    serde_json::json!({
+        "name": p.name,
+        "full_path": p.full_path,
+        "type": p.type_tag,
+        "readable": p.access.is_readable(),
+        "writable": p.access.is_writable(),
+    })
+}
+
+#[derive(Args, Debug)]
+pub struct OscDiscoverArgs {
+    /// How long to listen for answers, in seconds.
+    #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=60))]
+    seconds: u64,
+    /// Show the parameters of the service with this name, or the only one containing it.
+    /// Without it, the only VRChat client found is shown.
+    #[arg(long)]
+    service: Option<String>,
+    /// Skip mDNS and ask the OSCQuery HTTP server on this port.
+    #[arg(long, conflicts_with_all = ["seconds", "service"])]
+    port: Option<u16>,
+    /// Host of that server.
+    #[arg(long, default_value = "127.0.0.1", requires = "port")]
+    host: String,
+    /// Emit JSON instead of tables.
+    #[arg(long)]
+    json: bool,
+}
+
+/// A service and what it answered to the handshake.
+struct Discovered {
+    name: String,
+    /// Its HTTP and OSC endpoints.
+    endpoints: Result<(SocketAddr, SocketAddr)>,
+}
+
+/// List OSCQuery services and one's live avatar parameters.
+pub fn discover(args: &OscDiscoverArgs) -> Result<()> {
+    let services = match args.port {
+        Some(port) => vec![probe(&args.host, port)?],
+        None => browse(Duration::from_secs(args.seconds))?,
+    };
+    let chosen = if args.port.is_some() {
+        services.first()
+    } else {
+        choose(&services, args.service.as_deref())?
+    };
+    // Fetched before printing, reported after: the listing is worth having either way.
+    let tree = chosen.map(|s| match &s.endpoints {
+        Ok((http, _)) => discover::fetch_tree(*http, discover::HTTP_TIMEOUT)
+            .map(|tree| (s, tree))
+            .with_context(|| format!("reading the parameters of {}", printable(&s.name))),
+        Err(e) => bail!("{} did not answer: {e:#}", printable(&s.name)),
+    });
+    let shown = tree.as_ref().and_then(|t| t.as_ref().ok());
+    if args.json {
+        print_discovered_json(&services, shown)?;
+    } else {
+        print_discovered(&services, shown);
+    }
+    tree.transpose().map(|_| ())
+}
+
+/// The service at a known address, without mDNS.
+fn probe(host: &str, port: u16) -> Result<Discovered> {
+    let mut addrs: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .with_context(|| format!("resolving {host}"))?
+        .collect();
+    addrs.sort_by_key(SocketAddr::is_ipv6);
+    let service = discover::Service {
+        name: format!("{host}:{port}"),
+        http: addrs,
+    };
+    let (http, info) = discover::resolve(&service, discover::HTTP_TIMEOUT)
+        .with_context(|| format!("no OSCQuery service at {host}:{port}"))?;
+    let osc = info.osc_addr(http);
+    Ok(Discovered {
+        name: info.name.unwrap_or(service.name),
+        endpoints: Ok((http, osc)),
+    })
+}
+
+fn browse(window: Duration) -> Result<Vec<Discovered>> {
+    eprintln!("looking for OSCQuery services for {}s…", window.as_secs());
+    let found = discover::browse(window)
+        .context("browsing over mDNS; with a known HTTP port, --port skips this")?;
+    // All at once, so that dead services cost one timeout between them.
+    Ok(std::thread::scope(|scope| {
+        let asked: Vec<_> = found
+            .into_iter()
+            .map(|service| {
+                let name = service.name.clone();
+                let answer =
+                    scope.spawn(move || discover::resolve(&service, discover::HTTP_TIMEOUT));
+                (name, answer)
+            })
+            .collect();
+        asked
+            .into_iter()
+            .map(|(name, answer)| Discovered {
+                name,
+                endpoints: match answer.join() {
+                    Ok(answer) => answer.map(|(http, info)| (http, info.osc_addr(http))),
+                    Err(_) => Err(anyhow::anyhow!("the request panicked")),
+                },
+            })
+            .collect()
+    }))
+}
+
+/// The service to show: the one `wanted` names, else the only VRChat client.
+fn choose<'a>(services: &'a [Discovered], wanted: Option<&str>) -> Result<Option<&'a Discovered>> {
+    let Some(wanted) = wanted else {
+        let mut clients = services
+            .iter()
+            .filter(|s| discover::is_vrchat_name(&s.name));
+        let first = clients.next();
+        return Ok(first.filter(|_| clients.next().is_none()));
+    };
+    let wanted = wanted.to_lowercase();
+    let name = |s: &Discovered| s.name.to_lowercase();
+    if let Some(exact) = services.iter().find(|s| name(s) == wanted) {
+        return Ok(Some(exact));
+    }
+    let matches: Vec<_> = services
+        .iter()
+        .filter(|s| name(s).contains(&wanted))
+        .collect();
+    match matches[..] {
+        [one] => Ok(Some(one)),
+        _ => {
+            let names: Vec<String> = services.iter().map(|s| printable(&s.name)).collect();
+            bail!(
+                "{} services match '{wanted}'; found: {}",
+                matches.len(),
+                if names.is_empty() {
+                    "none".into()
+                } else {
+                    names.join(", ")
+                }
+            )
+        }
+    }
+}
+
+type Shown<'a> = Option<&'a (&'a Discovered, Vec<AvatarParam>)>;
+
+/// The loaded avatar's blueprint id, if the tree says.
+fn avatar_id(tree: &[AvatarParam]) -> Option<&str> {
+    let change = tree
+        .iter()
+        .find(|p| p.full_path == avatar_osc::AVATAR_CHANGE)?;
+    match change.value.first()? {
+        OscValue::String(id) if !id.is_empty() => Some(id),
+        _ => None,
+    }
+}
+
+fn print_discovered_json(services: &[Discovered], shown: Shown) -> Result<()> {
+    let list: Vec<_> = services
+        .iter()
+        .map(|s| {
+            let endpoints = s.endpoints.as_ref();
+            serde_json::json!({
+                "name": s.name,
+                "vrchat": discover::is_vrchat_name(&s.name),
+                "http": endpoints.ok().map(|e| e.0.to_string()),
+                "osc": endpoints.ok().map(|e| e.1.to_string()),
+                "error": endpoints.err().map(|e| format!("{e:#}")),
+            })
+        })
+        .collect();
+    let shown = shown.map(|(service, tree)| {
+        let params: Vec<_> = tree
+            .iter()
+            .filter(|p| p.is_avatar_parameter())
+            .map(|p| {
+                let mut json = param_json(p);
+                json["value"] = serde_json::json!(p.value.first());
+                json
+            })
+            .collect();
+        serde_json::json!({
+            "service": service.name,
+            "avatar": avatar_id(tree),
+            "parameters": params,
+        })
+    });
+    let report = serde_json::json!({ "services": list, "selected": shown });
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+fn print_discovered(services: &[Discovered], shown: Shown) {
+    println!("{} OSCQuery service(s)", services.len());
+    for s in services {
+        let name = printable(&s.name);
+        match &s.endpoints {
+            Ok((http, osc)) => println!("  {name:<36} http {http}  osc {osc}"),
+            Err(e) => println!("  {name:<36} no answer: {}", printable(&format!("{e:#}"))),
+        }
+    }
+    let Some((service, tree)) = shown else {
+        if !services.is_empty() {
+            println!("\npass --service NAME to see one's parameters");
+        } else {
+            println!("(is OSC enabled in VRChat? Action Menu → Options → OSC)");
+        }
+        return;
+    };
+    let params: Vec<_> = tree.iter().filter(|p| p.is_avatar_parameter()).collect();
+    println!("\n{}", printable(&service.name));
+    if let Some(id) = avatar_id(tree) {
+        println!("  avatar {}", printable(id));
+    }
+    println!("  {} avatar parameter(s):\n", params.len());
+    let (h_name, h_type, h_access) = ("Parameter", "Type", "Access");
+    println!("  {h_name:<36} {h_type:<6} {h_access:<10} Value");
+    println!(
+        "  {} {} {} {}",
+        "-".repeat(36),
+        "-".repeat(6),
+        "-".repeat(10),
+        "-".repeat(9)
+    );
+    for p in params {
+        let name = printable(p.name.as_deref().unwrap_or(&p.full_path));
+        let value = match p.value.first() {
+            Some(OscValue::Bool(b)) => b.to_string(),
+            Some(OscValue::Int(i)) => i.to_string(),
+            Some(OscValue::Float(f)) => f.to_string(),
+            Some(OscValue::String(s)) => printable(s),
+            None => "-".into(),
+        };
+        let (tag, access) = (printable(&p.type_tag), access_label(p.access));
+        println!("  {name:<36} {tag:<6} {access:<10} {value}");
+    }
+}
+
+/// Text from the network with its control characters replaced, so that it cannot drive the terminal.
+fn printable(s: &str) -> String {
+    s.replace(char::is_control, "\u{fffd}")
 }
 
 /// A compact label for an OSCQuery access mode.

@@ -20,12 +20,14 @@ transport that wraps it:
 | Module | Role |
 |--------|------|
 | `codec` | Pure model of the wire format: `ParamMessage` / `AvatarChange` / `InputMessage` encode to / decode from `rosc::OscMessage`. No socket — unit-tested in isolation. |
-| `query` | `AvatarConfig`: parses VRChat's per-avatar OSCQuery config JSON into a typed parameter schema, offline. |
-| `lib` | `ParamClient`: a non-blocking UDP transport over the codec (send to VRChat, poll updates back). The only part that owns a socket. |
+| `query` | `AvatarConfig`: parses VRChat's per-avatar config JSON, or an OSCQuery node tree, into typed parameters. Pure. |
+| `oscquery` | Advertises us over mDNS + HTTP so VRChat sends us its parameters. |
+| `discover` | Finds running OSCQuery services and reads their live parameters: pure packet/HTTP parsing under a thin I/O layer. |
+| `lib` | `ParamClient`: a non-blocking UDP transport over the codec (send to VRChat, poll updates back). |
 
 ## CLI — `avatar osc …`
 
-Eight verbs, all thin wrappers over the library:
+Nine verbs, all thin wrappers over the library:
 
 | Verb | What it does |
 |------|--------------|
@@ -34,11 +36,12 @@ Eight verbs, all thin wrappers over the library:
 | `monitor` | Listen for the parameter updates VRChat broadcasts and print each one. |
 | `capture` | Record the parameter stream and reduce it to the gesture cross-tab report. |
 | `change` | Ask VRChat to switch avatars: `/avatar/change <blueprint-id>`. |
-| `query` | Parse an avatar's OSCQuery config JSON and list its parameters (offline; no socket). |
+| `query` | Parse an avatar's OSC config JSON and list its parameters (offline; no socket). |
+| `discover` | Find running OSCQuery services and show a VRChat client's live parameters. |
 | `gestures` | Run the analog-gesture daemon (trigger → `Gesture*`/`Gesture*Weight`). |
 | `replay` | Run a captured parameter log through a `.controller`'s state machines offline. |
 
-`capture`, `replay`, `query`, and `gestures` have their own sections below.
+`capture`, `replay`, `query`, `discover`, and `gestures` have their own sections below.
 
 ## The address space
 
@@ -96,7 +99,7 @@ transport.
 
 ## The transport — `ParamClient`
 
-`ParamClient` is the only piece that owns a UDP socket. It binds a **non-blocking** receive socket and
+`ParamClient` owns the OSC UDP socket. It binds a **non-blocking** receive socket and
 aims sends at VRChat's receive port:
 
 - `connect_default()` — VRChat's defaults: receive on `127.0.0.1:9001` (VRChat's send port), send to
@@ -106,37 +109,69 @@ aims sends at VRChat's receive port:
 - `poll()` — drains every datagram queued since the last call and returns the `/avatar/parameters/*`
   updates it found. Non-parameter traffic (input echoes, `/avatar/change`, undecodable packets) is
   skipped rather than erroring, so a noisy socket never breaks the poll; it errors only on a genuine
-  socket failure (never `WouldBlock`). Bundles are recursed. This mirrors
+  socket failure (never `WouldBlock`, nor the reset Windows reports when VRChat is not running).
+  Bundles are recursed; a datagram with more than 64 of them is dropped. This mirrors
   `avatar_input::osc::OscSource::poll`.
 
 `collect_params(packet, out)` is the pure receive-side helper (packet → parameter updates, recursing
 bundles) so the receive path is unit-tested too, and a loopback round-trip test cross-wires two
 clients on ephemeral ports to exercise real UDP.
 
-## OSCQuery avatar config
+## Avatar config files (`avatar osc query`)
 
 When VRChat loads an avatar it writes a JSON file to
 `…/VRChat/VRChat/OSC/<usr_id>/Avatars/<avtr_id>.json` describing every parameter the avatar exposes
 over OSC. Parsing it gives a daemon the avatar's parameter **schema offline**, without probing the
 live OSCQuery HTTP endpoint.
 
-The file is an OSCQuery node tree: a root container whose `CONTENTS` recurses into nodes that may
-carry `FULL_PATH`, `TYPE` (an OSC type-tag string like `"f"`), `ACCESS` (a bitmask — 1 = read,
-2 = write, 3 = read/write), `VALUE`, and further `CONTENTS`. `AvatarConfig::from_json` /
-`from_path` flatten this depth-first into:
+The file (with a UTF-8 byte order mark) holds `id`, `name`, and a
+[`parameters`](https://docs.vrchat.com/docs/osc-avatar-parameters) list. Each entry has a `name`, an
+`input` (address and type VRChat accepts; absent for read-only built-ins) and an `output` (address and
+type it sends). Users may edit both. `AvatarConfig::from_json` / `from_path` read this into:
 
-- `AvatarConfig { name, params }` — the tree's display name and every value-bearing leaf (a node with
-  a `TYPE`) in deterministic order.
-- `AvatarParam { full_path, name, type_tag, access }` — `name` is the bit after
-  `/avatar/parameters/` (so `/avatar/change` and containers have `name = None`); `Access` decodes the
-  bitmask with `is_readable()` / `is_writable()` helpers (VRChat *sends* readable params, *accepts*
-  writes to writable ones).
+- `AvatarConfig { name, params }` — the avatar's name and its parameters in file order. One whose
+  input and output were edited to differ appears twice, once writable and once readable.
+- `AvatarParam { full_path, name, type_tag, access, value }` — `type_tag` is the OSC tag (`T` for a
+  bool, `i`, `f`); `Access` has `is_readable()` / `is_writable()` (VRChat *sends* readable params,
+  *accepts* writes to writable ones). `value` is empty: a file carries none.
 
-`config.param("VRCEmote")` looks one up by name; `config.avatar_parameters()` iterates just the
-`/avatar/parameters/*` leaves (filtering containers and `/avatar/change`). The `VALUE` field is
-deliberately ignored — the point of reading the file offline is the schema, not a stale snapshot.
-Field renames (`FULL_PATH` → `full_path`, …) are `serde(rename)`; an embedded-JSON fixture asserts
-the parse (param count, types, access, the `/avatar/change` exclusion, and the malformed/empty cases).
+`config.param("VRCEmote")` looks one up by name.
+
+The same functions accept an **OSCQuery node tree**, the format of the live endpoint: nodes with
+`FULL_PATH`, `TYPE`, `ACCESS` (a bitmask — 1 = read, 2 = write), `VALUE`, and nested `CONTENTS`. Every
+node with a `TYPE` becomes an `AvatarParam`; `name` is the bit after `/avatar/parameters/` (`None` for
+nodes such as `/avatar/change`, which `config.avatar_parameters()` filters out). `value` holds one
+typed `OscValue` per tag, or nothing if the node's `VALUE` does not match its `TYPE`.
+
+## Discovery (`avatar osc discover`)
+
+`avatar_osc::discover` finds OSCQuery services and reads what they serve, live:
+
+```sh
+avatar osc discover                    # list services; show the only VRChat client's parameters
+avatar osc discover --service 1A2B     # show the service whose name contains this
+avatar osc discover --port 51234       # skip mDNS and ask this HTTP port (--host for another machine)
+```
+
+1. **Browse** (`--seconds`, default 3, at most 60): query mDNS for `_oscjson._tcp.local` once a second
+   from both port 5353 and an ephemeral port, since responders answer the group or the sender. `Browser`
+   is the pure part: it joins PTR, SRV and A records across packets, honours goodbyes, and asks again
+   for a missing SRV. An address is tried in the order announced, then where the packet came from.
+2. **Handshake**: `GET /?HOST_INFO` gives the service's name and OSC endpoint.
+3. **Tree**: `GET /` is flattened as above. Only `/avatar/parameters/*` and the avatar id are shown.
+
+`--json` prints `{services: [{name, vrchat, http, osc, error}], selected: {service, avatar,
+parameters: [{name, full_path, type, readable, writable, value}]} | null}`. Nothing found is an empty
+list, not an error; a named service that is missing, or a chosen one that does not answer, is one.
+
+Anything on the network can answer, so replies are untrusted: each HTTP exchange has 3 seconds and
+8 MiB in all, redirects are not followed, at most 32 services are kept, and control characters are
+replaced before printing. The HTTP client is a minimal GET over `std` (Content-Length, chunked, or
+read-to-close).
+
+**Not verified against a running VRChat.** Tests cover hand-made packets, a loopback HTTP server, and
+this crate's own advertiser. The service name (`VRChat-Client-*`), tree shape, and bool tag `T` follow
+VRChat's published library and docs. Browsing uses the default network interface and IPv4 only.
 
 ## Parameter capture (`avatar osc capture` / `avatar-gesture-capture.exe`)
 
@@ -181,8 +216,11 @@ through: visits, dwell times, and the blend-parameter range covered inside each 
 with the parameter's value at entry, since a constant weight sends no update events). Capture
 proves what VRChat *delivered*; replay proves what the controller *did with it*. Simulated
 semantics are the subset our generated controllers use: ordered Any-State + state transitions,
-`m_CanTransitionToSelf`, condition modes If/IfNot/Greater/Less/Equals/NotEqual; crossfades are
-treated as instantaneous and exit-time transitions are not modelled. On the mikunpc captures
+`m_CanTransitionToSelf`, condition modes If/IfNot/Greater/Less/Equals/NotEqual. Parameters start at
+the controller's defaults, and chained transitions complete within one event. Crossfades are treated
+as instantaneous. Exit time is not modelled, so a transition without conditions is never followed, nor
+is a muted one. Layers without a top-level default state are skipped, as are incomplete log lines (what
+a killed capture leaves behind). On the mikunpc captures
 this closed the centre-pad-blink investigation in one command: the wand delivers Fist with
 analog weight, and the controller enters `Fist L`/`Fist R` and blends 0→1 exactly as designed.
 
@@ -204,7 +242,8 @@ The mapping is pure and unit-tested: `HandMapping` applies a **deadzone** (resti
 neutral, then rescales `(deadzone, 1]` → `(0, 1]` for a smooth response), defaults the trigger to the
 Fist gesture, and optionally maps the grip to a separate static gesture. `GestureFrame::updates_since`
 does **change detection** — only the `Gesture*` int(s) and `Gesture*Weight` float(s) that moved are
-emitted, so a steady hand stops re-sending. `GestureDaemon` is the loop (`tick` / `run` / `run_for`),
+emitted, so a steady hand stops re-sending. Weights are compared with the last one *sent*, so slow
+movement still gets through. `GestureDaemon` is the loop (`tick` / `run` / `run_for`),
 sending through a `ParamSink` (implemented for `ParamClient`; tests use a recorder).
 
 CLI: `avatar osc gestures` runs it. With no on-device backend headless, it drives the synthetic
@@ -214,12 +253,9 @@ the Fist gesture blend, an end-to-end proof of the pipeline.
 ## Boundaries
 
 - Send is UDP fire-and-forget; there is no delivery guarantee or retry (matching how VRChat's OSC
-  works). The live VRChat socket path is not exercised in CI; the codec, the OSCQuery parser, and a
-  loopback `ParamClient` round-trip are.
-- OSCQuery **advertisement** (the mDNS responder + `HOST_INFO`/tree HTTP in
-  `avatar_osc::oscquery`) is in and used by the capture tools (above). *Browse/resolve* discovery —
-  finding and querying *other* services on the network — is what remains out of scope; an avatar's
-  parameter schema is still read from the on-disk config file.
+  works). The live VRChat socket path is not exercised in CI; the codec, the parsers, and loopback
+  UDP/HTTP round-trips are.
+- OSCQuery advertisement and discovery have been exercised against each other, not against VRChat.
 - The daemon's **production input backend (OpenXR)** is on-device work, not verifiable headless; the
   CLI ships a synthetic `DemoSource` until that adapter lands. The mapping, change detection, and OSC
   send are done and tested.
