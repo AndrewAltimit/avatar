@@ -59,6 +59,34 @@
       "hint": "Assign a PhysBone Collider to each slot, or remove the empty slots.",
       "message": "A PhysBone has 2 collider slot(s) but none are assigned",
       "severity": "Warn"
+    },
+    {
+      "code": "VRC055",
+      "file": "Assets/Avatar/Avatar.prefab",
+      "hint": "A sender and a receiver only react to each other if they share a tag; add one, or remove the contact.",
+      "message": "1 contact(s) have no collision tags, so they never touch anything (on 'Skirt')",
+      "severity": "Warn"
+    },
+    {
+      "code": "VRC057",
+      "file": "Assets/Avatar/Avatar.prefab",
+      "hint": "Name the animator parameter the receiver should set, or remove it.",
+      "message": "1 contact receiver(s) have no parameter, so a hit does nothing (on 'Skirt')",
+      "severity": "Warn"
+    },
+    {
+      "code": "VRC058",
+      "file": "Assets/Avatar/Avatar.prefab",
+      "hint": "Proximity is a distance from 0.0 to 1.0. Make the animator parameter a Float, or use a Constant or OnEnter receiver.",
+      "message": "Proximity contact receiver(s) set a parameter that is not a Float in the avatar's animator controllers: 'Toggle'",
+      "severity": "Warn"
+    },
+    {
+      "code": "VRC059",
+      "file": "Assets/Avatar/Avatar.prefab",
+      "hint": "Add it to the controller that should react (names are case-sensitive), or ignore this if a build-time tool adds it.",
+      "message": "Contact receiver(s) set a parameter that no animator controller or Expression Parameters asset in the project declares: 'TailTouched'",
+      "severity": "Warn"
     }
   ],
   "menu_assets": 0,

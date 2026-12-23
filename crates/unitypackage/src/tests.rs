@@ -160,7 +160,7 @@ fn extracts_tree_with_meta_sidecars() {
             guid: "7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
             pathname: Some("Assets/EmptyDir"),
             asset: None,
-            meta: None,
+            meta: Some(b"guid: 7aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n"),
         },
     ]);
     let pkg = UnityPackage::read(&pkg_bytes[..]).unwrap();
@@ -169,8 +169,9 @@ fn extracts_tree_with_meta_sidecars() {
     let _ = std::fs::remove_dir_all(&dir);
     let report = pkg.extract(&dir).unwrap();
     assert_eq!(report.files_written, 1);
-    assert_eq!(report.meta_written, 1);
+    assert_eq!(report.meta_written, 2);
     assert_eq!(report.folders_created, 1);
+    assert!(dir.join("Assets/EmptyDir.meta").is_file());
 
     let fbx = dir.join("Assets/Avatar/final.fbx");
     assert_eq!(std::fs::read(&fbx).unwrap(), b"FBX");

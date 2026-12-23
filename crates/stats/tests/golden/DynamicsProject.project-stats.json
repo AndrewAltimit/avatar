@@ -1,6 +1,6 @@
 [
   {
-    "android_overall": "Good",
+    "android_overall": "Medium",
     "kind": "avatar",
     "not_evaluated": [
       "Bounds Size",
@@ -82,11 +82,11 @@
         "value": 2
       },
       {
-        "android": "Excellent",
-        "android_value": 0,
+        "android": "Medium",
+        "android_value": 5,
         "name": "Contacts",
         "pc": "Excellent",
-        "value": 0
+        "value": 5
       },
       {
         "android": "Excellent",

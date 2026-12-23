@@ -37,8 +37,6 @@
    .tag / .tag-done/-partial/-open/-planned/-stub   status tags (tables)
    ===================================================================== */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap');
-
 /* ---------- Tokens: dark (default) ---------- */
 :root {
   color-scheme: dark;
@@ -55,8 +53,8 @@
 
   --text-strong:   #e6edf3;
   --text:          #c9d1d9;
-  --text-muted:    #8b949e;
-  --text-dim:      #636b76;
+  --text-muted:    #9aa4af;     /* muted and dim both keep 4.5:1 on every --bg-* */
+  --text-dim:      #868f9a;
   --code-text:     #b8d6cf;
 
   --accent:        #58c4b3;     /* cyan, single emphasis colour */
@@ -66,7 +64,7 @@
 
   --ok:            #58c4b3;
   --warn:          #c19a4d;
-  --error:         #b56b6b;
+  --error:         #cc7f7f;
   --info:          #7aa2d3;
   --ok-soft:       #12302a;
   --warn-soft:     #302912;
@@ -88,6 +86,7 @@
   --max-content-w: 800px;
   --measure:       72ch;
   --transition:    0.12s ease;
+  --mobile-bar-h:  3.4rem;
 }
 
 /* ---------- Tokens: light ---------- */
@@ -104,14 +103,14 @@
   --text-strong:   #0f1720;
   --text:          #1f2933;
   --text-muted:    #4b5563;
-  --text-dim:      #7b8794;
+  --text-dim:      #5b6673;
   --code-text:     #0f5f55;
-  --accent:        #0f8a7a;
-  --accent-hi:     #0b6f62;
+  --accent:        #0b7466;
+  --accent-hi:     #095f54;
   --accent-soft:   #d8f0ec;
   --accent-ink:    #ffffff;
-  --ok:            #0f8a7a;
-  --warn:          #9a6b0a;
+  --ok:            #0b7466;
+  --warn:          #855b06;
   --error:         #b23a3a;
   --info:          #2f5fa8;
   --ok-soft:       #d8f0ec;
@@ -135,14 +134,14 @@
     --text-strong:   #0f1720;
     --text:          #1f2933;
     --text-muted:    #4b5563;
-    --text-dim:      #7b8794;
+    --text-dim:      #5b6673;
     --code-text:     #0f5f55;
-    --accent:        #0f8a7a;
-    --accent-hi:     #0b6f62;
+    --accent:        #0b7466;
+    --accent-hi:     #095f54;
     --accent-soft:   #d8f0ec;
     --accent-ink:    #ffffff;
-    --ok:            #0f8a7a;
-    --warn:          #9a6b0a;
+    --ok:            #0b7466;
+    --warn:          #855b06;
     --error:         #b23a3a;
     --info:          #2f5fa8;
     --ok-soft:       #d8f0ec;
@@ -156,6 +155,8 @@
 
 /* ---------- Reset ---------- */
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+/* `hidden` always wins, whatever display a component's own rule sets. */
+[hidden] { display: none !important; }
 
 html {
   scroll-behavior: smooth;
@@ -246,6 +247,7 @@ code {
   font-size: 0.86em;
   color: var(--code-text);
 }
+code.flag { white-space: nowrap; }
 
 pre {
   background: var(--bg-code);
@@ -275,6 +277,19 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 1.5rem 0; }
   border-radius: 2px;
 }
 a:focus-visible { text-decoration: none; }
+/* Links inside prose are underlined, so colour is not the only cue. */
+.content :is(p, td) > a:not(.btn), .doc-section li > a, .content :is(.hint, .notice) > a {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+}
+.content :is(p, td, li, .hint, .notice) > a:hover { text-decoration-color: currentColor; }
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
+}
 
 ::selection { background: var(--accent-soft); color: var(--text-strong); }
 
@@ -424,19 +439,27 @@ a:focus-visible { text-decoration: none; }
 .sidebar-foot a { color: var(--text-muted); }
 .sidebar-foot a:hover { color: var(--accent); }
 
-/* Mobile sidebar toggle */
-.sidebar-toggle {
+/* Top bar on narrow screens: menu, brand, search */
+.mobile-bar {
   display: none;
   position: fixed;
-  top: 0.7rem;
-  left: 0.7rem;
+  inset: 0 0 auto;
   z-index: 60;
+  height: var(--mobile-bar-h);
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0 0.7rem;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+}
+.mobile-bar .sidebar-brand { padding: 0; margin-right: auto; }
+.mobile-bar button {
   background: var(--bg-card);
   border: 1px solid var(--border-hi);
   color: var(--text);
   border-radius: 6px;
-  width: 2.3rem;
-  height: 2.3rem;
+  width: 2.5rem;
+  height: 2.5rem;
   font-size: 1.1rem;
   cursor: pointer;
 }
@@ -457,15 +480,19 @@ a:focus-visible { text-decoration: none; }
   .app, .app.no-toc { grid-template-columns: minmax(0, 1fr); }
   .sidebar {
     position: fixed;
-    left: 0; top: 0;
+    left: 0; top: var(--mobile-bar-h);
+    height: calc(100dvh - var(--mobile-bar-h));
     width: min(84vw, var(--sidebar-w));
     transform: translateX(-100%);
-    transition: transform 0.18s ease;
+    visibility: hidden;   /* keeps the closed menu out of the tab order */
+    transition: transform 0.18s ease, visibility 0.18s;
     z-index: 50;
   }
-  .sidebar.open { transform: translateX(0); }
-  .sidebar-toggle { display: block; }
-  .content { padding-top: 3.4rem; }
+  .sidebar.open { transform: translateX(0); visibility: visible; }
+  .sidebar > .sidebar-brand { display: none; }
+  .mobile-bar { display: flex; }
+  html { scroll-padding-top: calc(var(--mobile-bar-h) + 1rem); }
+  .content { padding-top: calc(var(--mobile-bar-h) + 1.4rem); }
 }
 
 /* ---------- Content column ---------- */
@@ -474,10 +501,11 @@ a:focus-visible { text-decoration: none; }
   max-width: calc(var(--max-content-w) + 6rem);
   width: 100%;
   min-width: 0;
+  overflow-wrap: break-word;
 }
 .content.wide-page { max-width: none; }
 @media (max-width: 720px) {
-  .content { padding: 3.4rem 1.1rem 2.5rem; }
+  .content { padding: calc(var(--mobile-bar-h) + 1.2rem) 1.1rem 2.5rem; }
   .h-anchor { display: none; }
 }
 
@@ -895,6 +923,7 @@ details.disclosure .disclosure-body > :last-child { margin-bottom: 0; }
   transition: opacity var(--transition), color var(--transition);
 }
 pre:hover .copy-btn, .cli:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .copy-btn { opacity: 1; } }
 .copy-btn:hover { color: var(--accent); border-color: var(--accent); }
 
 /* ---------- Caption ---------- */
@@ -1244,8 +1273,8 @@ a.card[href*="github.com"]::after {
 .page-nav .pn-title { font-size: 0.9rem; color: var(--text-strong); }
 .page-nav .pn-prev { text-align: left; }
 .page-nav .pn-next { text-align: right; grid-column: 2; }
-.page-nav .pn-prev::before { content: "\2190 "; color: var(--text-dim); }
-.page-nav .pn-next::after { content: " \2192"; color: var(--text-dim); }
+.page-nav .pn-prev .pn-label::before { content: "\2190\00a0"; }
+.page-nav .pn-next .pn-label::after { content: "\00a0\2192"; }
 .page-nav .pn-prev:only-child { grid-column: 1; }
 @media (max-width: 540px) {
   .page-nav { grid-template-columns: 1fr; }
@@ -1289,10 +1318,11 @@ a.card[href*="github.com"]::after {
   flex: 1;
   background: none;
   border: 0;
+  min-width: 0;
   color: var(--text-strong);
   font: inherit;
   font-size: 1rem;
-  outline: none;
+  outline: none;   /* the caret and the open dialog show focus */
 }
 .search-close {
   background: none;
@@ -1356,6 +1386,8 @@ a.card[href*="github.com"]::after {
   outline: none;
 }
 .an-drop:hover, .an-drop:focus-visible { border-color: var(--accent); }
+.an-drop:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+h2 + .an-drop { margin-top: 0.9rem; }
 .an-drop.an-over { border-color: var(--accent-hi); background: var(--accent-soft); }
 .an-drop.an-disabled { opacity: 0.55; cursor: not-allowed; }
 .an-drop-icon { font-size: 1.8rem; color: var(--accent); margin-bottom: 0.4rem; }

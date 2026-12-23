@@ -133,3 +133,59 @@ MonoBehaviour:
   rootTransform: {fileID: 99999}
   ignoreTransforms: []
   colliders: []
+--- !u!114 &1140500
+MonoBehaviour:
+  m_GameObject: {fileID: 100401}
+  shapeType: 0
+  radius: 0.1
+  localOnly: 0
+  collisionTags:
+  - Hand
+  - Finger
+  allowSelf: 0
+  allowOthers: 1
+  receiverType: 0
+  parameter: Toggle
+--- !u!114 &1140501
+MonoBehaviour:
+  m_GameObject: {fileID: 100401}
+  shapeType: 0
+  radius: 0.1
+  localOnly: 0
+  collisionTags:
+  - Hand
+  allowSelf: 0
+  allowOthers: 1
+  receiverType: 2
+  parameter: Toggle
+--- !u!114 &1140502
+MonoBehaviour:
+  m_GameObject: {fileID: 100402}
+  shapeType: 0
+  radius: 0.1
+  localOnly: 0
+  collisionTags:
+  - Hand
+  allowSelf: 1
+  allowOthers: 1
+  receiverType: 1
+  parameter: TailTouched
+--- !u!114 &1140503
+MonoBehaviour:
+  m_GameObject: {fileID: 100410}
+  shapeType: 0
+  radius: 0.1
+  localOnly: 0
+  collisionTags:
+  - Hand
+  allowSelf: 1
+  allowOthers: 1
+  receiverType: 0
+  parameter: 
+--- !u!114 &1140504
+MonoBehaviour:
+  m_GameObject: {fileID: 100410}
+  shapeType: 0
+  radius: 0.1
+  localOnly: 0
+  collisionTags: []

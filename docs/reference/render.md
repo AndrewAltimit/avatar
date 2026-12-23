@@ -17,14 +17,21 @@ wherever a GPU adapter (Vulkan/GL/Metal/DX) exists.
 - **Textures.** A [`Scene`] carries a `textures` pool; each [`RenderMesh`] has UVs and an optional
   index into it. Textured batches bind a `texture_2d` + sampler (group 1); untextured ones bind a
   1×1 white texel so the shader path is uniform (base = texture × vertex tint). UVs are V-flipped
-  (FBX/glTF are bottom-left origin, wgpu samples top-left). **Alpha cutout** at 0.5 discards
-  transparent texels so foliage / hair / decal cards (transparent PNGs) don't render as opaque
-  squares; opaque textures are unaffected.
+  (`RawMesh` counts V from the bottom, wgpu from the top; the glTF importer converts). Sampling is
+  trilinear + 8× anisotropic over a CPU-built mip chain, averaged in linear light with colours
+  weighted by alpha. An image above the GPU's texture limit starts at the first level that fits.
+- **Alpha cutout** at 0.5, so foliage / hair / decal cards don't render as opaque squares. The cutoff
+  becomes MSAA coverage, so cut edges are antialiased, and mips keep the share of texels that pass, so
+  strands don't vanish at a distance.
 - 4× MSAA + depth buffer; right-handed camera with `0..1` clip depth (`glam::Mat4::perspective_rh`).
-- **Two-sided** Lambert + ambient: imported meshes have inconsistent triangle winding, so both faces
-  are lit rather than going black.
-- `render_to_rgba` returns `Err` when no GPU adapter is available; the CLI surfaces that and the
-  crate's smoke test skips.
+- **Light:** a wrapped key light, a fill from the camera (so a back view is readable) and an ambient
+  that is brighter from above. **Both sides are lit**: the normal is turned to the side of the face
+  the viewer sees, because imported triangle winding is inconsistent.
+- `Camera::frame_bounds` goes as near as the box allows at the picture's aspect; `frame_orbit` does it
+  for several yaws at one distance. `render_views` draws several cameras of a scene uploaded once and
+  `contact_sheet` tiles the results.
+- `render_to_rgba` returns `Err` when no GPU adapter is available or the picture is larger than the
+  GPU can draw; the CLI surfaces that and the crate's smoke tests skip without an adapter.
 
 `glam` enters the CLI dependency graph for the first time here (the renderer is built on it),
 confined to the CLI's `render_scene`/`world` modules.
@@ -34,13 +41,17 @@ confined to the CLI's `render_scene`/`world` modules.
 The avatar loader (`crates/cli/src/render_scene.rs`):
 
 1. Imports the mesh(es) via `FbxDocument::meshes()` / `GltfDocument::meshes()`.
-2. Uses the **raw control points** as the bind geometry. It deliberately does **not** apply the FBX
+2. Uses the **raw control points** as the bind geometry, each mesh placed by its node's global
+   transform, so unskinned accessories sit where they belong (one hanging off a skinned bone goes by
+   that bone's `TransformLink`). It deliberately does **not** apply the FBX
    skin-bind matrices: ripped/converted avatars (notably MMD→FBX) ship inconsistent per-cluster
    `Transform` matrices, so linear-blend skinning blends opposing rotations and the mesh collapses
-   into spikes. The control points are always a clean, undeformed bind.
+   into spikes. The control points are always a clean, undeformed bind. A glTF is drawn as its scene
+   shows it (`GltfDocument::scene_meshes`): joints for skinned meshes, node transforms for the rest.
 3. **Auto-uprights** the model by aligning its hips→head axis to +Y. That axis is measured from the
-   *cluster centroids in control-point space* (weights + control points are reliable; the bind
+   *cluster centroids of the placed geometry* (weights + control points are reliable; the bind
    matrices are not), so a model authored lying down, sideways, or upside down comes out standing.
+   Within 20° of an axis it counts as that axis, so a slight lean stays.
    Non-humanoid rigs fall back to the file's declared `UpAxis`.
 4. **Textures** the avatar. If the FBX sits in a Unity project, each slot is drawn with the `.mat` the
    project gives it: from the renderer of the same name in the `--pose` prefab, else in the first
@@ -49,10 +60,23 @@ The avatar loader (`crates/cli/src/render_scene.rs`):
    each slot's diffuse texture (an embedded `Content` blob, or a file resolved relative to the FBX)
    and diffuse colour are applied. Meshes without materials fall back to a per-submesh palette colour
    so parts stay visually distinct.
-5. Auto-frames the camera (`--yaw`/`--pitch` orbit) to the geometry's bounds.
+5. Uses the file's normals. Without any, they are calculated as Unity's importer does, smooth up to 60°.
+6. Auto-frames the camera (`--yaw`/`--pitch` orbit) to the geometry's bounds. Yaw 90 is the front, 0
+   the avatar's left side.
 
 This renders the avatar in its rest/bind pose. (Full *posed* skinning would need the bind matrices,
 which this class of asset can't be trusted to provide; see the note above.)
+
+**`--views front,left,back,right,three-quarter`** puts the named sides, in that order, in one PNG: a
+grid of `--width`×`--height` tiles, all from the same distance, at pitch 5 unless `--pitch` is given.
+**`--turntable N`** writes N frames of a full turn from `--yaw` as `out-000.png`, `out-001.png`, …
+(`ffmpeg -i out-%03d.png turn.mp4`).
+
+**`--blendshape NAME:WEIGHT`** (repeatable, `*` wildcards, weight 0–100, FBX only) shows a blendshape;
+`avatar fbx blendshapes` lists the names. With **`--frame head`**, which closes in on what the head
+bone drives, it previews an expression or viseme:
+`avatar render --avatar m.fbx --frame head --yaw 90 --blendshape vrc.v_aa:100`. Normals are turned the
+way the surface under them turns. In-between shapes of a progressive channel are not interpolated.
 
 **`--stretch HINGE:FACTOR`** (repeatable, `*` wildcards in `HINGE`, FBX only) previews a
 chain-length change — the edit [`avatar physbone stretch`](physbone.md) makes to a prefab — on the
@@ -103,14 +127,17 @@ prefab-instanced models:
    scale, a prefab default that never appears in the scene). This is how the cabin shell renders.
 6. **Directly-placed MeshFilters** keep using the **raw** mesh geometry (× import scale) at their
    GameObject's transform — what Unity does when a shared sub-mesh is assigned to a plain GameObject.
+   Of a multi-mesh FBX only the mesh named by `m_Mesh` is drawn, looked up in the `.meta`'s id table,
+   else by the GameObject's name (else all of them). Objects and renderers switched off are skipped.
 7. **Materials + textures.** Each renderer's `m_Materials` slots are resolved (per material GUID) to
-   their `.mat`'s base colour (`_Color`) and base texture (`_MainTex` → asset → decoded pixels), and
+   their `.mat`'s base colour (`_Color`, converted from sRGB) and base texture (`_MainTex` → asset → decoded pixels), and
    the mesh is split per slot so each slot draws with its own texture/tint. **Prefab-instanced models**
    (the cabin) have no scene-side material, so their materials are resolved instead through the model
    importer's **material remap** (`World.fbx.meta`'s `externalObjects`: FBX material *name* → project
    `.mat`), falling back to the FBX-embedded material's texture/colour. Unresolved materials fall back
    to neutral grey.
-8. Converts Unity's left-handed Y-up space to the renderer's right-handed space (negating Z).
+8. Mirrors X on FBX geometry, as Unity's import does, then converts Unity's left-handed Y-up space to
+   the renderer's right-handed space (negating Z).
 
 **Validated against the Cozy Cabin world** (PC export): the cabin assembles at correct scale (~6 m)
 with its surrounding low-poly trees, props (clocks, iPad, pens) at correct real-world sizes inside
@@ -118,15 +145,15 @@ it, and the trees / cabin / props render **textured** (the alpha-cut foliage as 
 cabin's remapped materials, the props' `_MainTex`).
 
 **Remaining limitations (still a static preview, not a pixel-accurate Unity render):**
-- **Shading is flat-lit, not shader-accurate.** A single base-colour texture × tint under one
-  Lambert light — no normal/metallic/emission maps, transparency blending (only a 0.5 alpha cutout),
+- **Shading is not shader-accurate.** A single base-colour texture × tint under a simple light — no normal/metallic/emission maps, transparency blending (only a 0.5 alpha cutout),
   lightmaps, or custom shaders. Texture formats are limited to what `image` decodes (PNG/JPEG/TGA/
   BMP/GIF — no DDS/PSD/EXR); undecodable textures fall back to the material's flat colour.
 - **FBX transform fidelity.** We compose `Lcl` Translation/Rotation/Scaling only — no per-node
   `RotationOrder`, pre/post-rotation, rotation/scale pivots, geometric transforms, or `InheritType`
   scale-inheritance modes. Uncommon on static world props; rare cases can be mis-oriented/scaled.
-- **No prefab nesting or per-platform import overrides**, and only the first material per renderer is
-  read for colour.
+- **No prefab nesting or per-platform import overrides.** A scale override on a prefab instance's root
+  is ignored, and the root's position is read from any overridden child too.
+- **A pose moves skinned meshes only**: an unskinned accessory on a posed bone stays at rest.
 
 ## Dropping an avatar into a world — `avatar render --avatar X --world Y`
 
@@ -139,7 +166,7 @@ feet on the spawn point. Without spawn placement the avatar would sit at the wor
 scale and be lost beside the map.
 
 The camera defaults to **framing on the avatar** (its bounds grown ~2.4× so the map shows around it);
-`--frame world` frames the whole scene instead, `--frame avatar` forces avatar-framing. A standalone
+`--frame world` frames the whole scene instead, `--frame head` closes in on the head, `--frame avatar` forces avatar-framing. A standalone
 avatar (no world) is framed tightly as before. Validated: the SDK2 avatar stands at the Cozy Cabin's
 real spawn point, on the porch, at correct scale.
 
@@ -158,6 +185,6 @@ needs a display at runtime); `--no-default-features` drops it for a pure-offscre
 The output is a PNG you can open. The avatar path renders the real SDK2 avatar upright, undistorted,
 and **textured** from its project's materials or its embedded ones. The world path assembles real Unity scenes at correct
 scale **and texture** (validated against the Cozy Cabin world) — geometrically faithful, shaded with
-base-colour textures (flat-lit, not shader-accurate) per the limitations above. Combined
+base-colour textures (not shader-accurate) per the limitations above. Combined
 `--avatar --world` drops the avatar at the world's player-spawn point at human scale and frames on
 it; `avatar view` shows the same scene in an interactive orbit/walk window.

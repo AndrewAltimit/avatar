@@ -6,7 +6,7 @@
     things VRChat will reject or that break the avatar; warnings are likely-but-not-certain problems. Codes
     are grouped: <code>VRC00x</code> project, <code>VRC01x</code> parameters, <code>VRC02x</code> menus,
     <code>VRC03x</code> Avatar Descriptor, <code>VRC04x</code> animator controllers + animation clips,
-    <code>VRC05x</code> PhysBones / Avatar Dynamics, <code>VRC06x</code> project hygiene / Android (Quest).
+    <code>VRC05x</code> PhysBones / Avatar Dynamics, <code>VRC06x</code> project hygiene / Android (Quest), <code>VRC07x</code> state behaviours.
     Full text: <code>docs/reference/sdk3-lint-rules.md</code>.
   </p>
 </header>
@@ -15,7 +15,11 @@
   <h2>Running it</h2>
   <div class="cli"><code>avatar lint path/to/UnityProject                  # report; exit 1 on errors
 avatar lint path/to/UnityProject --deny-warnings  # exit 1 on warnings too
+avatar lint path/to/UnityProject --deny VRC063    # make one rule an error
+avatar lint path/to/UnityProject --allow VRC044=Assets/ShopHat
+avatar lint path/to/UnityProject --format sarif -o lint.sarif
 avatar lint path/to/UnityProject --json           # LintReport (avatar schema lint)</code></div>
+  <p><code>--allow</code> drops a rule's findings, everywhere or under one path; <code>--format sarif</code> is for GitHub code scanning.</p>
   <div class="pills">
     <span class="pill pill-error">error &middot; VRChat rejects it or the avatar breaks</span>
     <span class="pill pill-warn">warn &middot; likely a problem</span>
@@ -32,12 +36,14 @@ avatar lint path/to/UnityProject --json           # LintReport (avatar schema li
       <tr><td><code>VRC002</code></td><td><span class="tag tag-stub">info</span></td><td>No VRC Avatar Descriptor found under <code>Assets/</code> (only when the avatar SDK is present)</td></tr>
       <tr><td><code>VRC010</code></td><td><span class="tag tag-open">error</span></td><td>Synced expression parameters exceed the <strong>256-bit</strong> budget (Bool = 1; Int/Float = their <code>bitWidth</code>, default 8; only <code>networkSynced</code> count)</td></tr>
       <tr><td><code>VRC011</code></td><td><span class="tag tag-partial">warn</span></td><td>Duplicate expression parameter name within one asset</td></tr>
-      <tr><td><code>VRC012</code></td><td><span class="tag tag-stub">info</span></td><td>An Expression Parameter is referenced by <strong>no</strong> menu control, animator condition, or blend tree anywhere in the project &mdash; a project-wide superset of <code>VRC036</code>. Advisory (the name can be supplied by OSC/contacts/Modular Avatar/VRCFury); built-ins and default-layer params excluded</td></tr>
+      <tr><td><code>VRC012</code></td><td><span class="tag tag-stub">info</span></td><td>An Expression Parameter is referenced by <strong>no</strong> menu control or animator controller (conditions, blend trees, states, parameter drivers) anywhere in the project &mdash; a project-wide superset of <code>VRC036</code>. Advisory (the name can be supplied by OSC/contacts/Modular Avatar/VRCFury); built-ins and default-layer params excluded</td></tr>
       <tr><td><code>VRC013</code></td><td><span class="tag tag-open">error</span></td><td>More than <strong>8192</strong> expression parameters, synced or not</td></tr>
       <tr><td><code>VRC020</code></td><td><span class="tag tag-open">error</span></td><td>Expression menu has more than <strong>8</strong> controls</td></tr>
       <tr><td><code>VRC021</code></td><td><span class="tag tag-partial">warn</span></td><td>Menu control references a parameter not declared anywhere (and not built-in); may be build-time generated</td></tr>
       <tr><td><code>VRC022</code></td><td><span class="tag tag-partial">warn</span></td><td>A menu control drives nothing &mdash; no <code>parameter</code>, no <code>subParameters</code>, and no sub-menu</td></tr>
       <tr><td><code>VRC023</code></td><td><span class="tag tag-partial">warn</span></td><td>A sub-menu control whose <code>subMenu</code> is unassigned or missing from the project &mdash; selecting it opens nothing</td></tr>
+      <tr><td><code>VRC024</code></td><td><span class="tag tag-partial">warn</span></td><td>A menu control sets one of VRChat's built-in parameters (<code>AFK</code>, <code>GestureLeft</code>, &hellip;). Those are read-only, so the control does nothing</td></tr>
+      <tr><td><code>VRC025</code></td><td><span class="tag tag-open">error</span></td><td>A puppet control moves a parameter that is a Bool on an avatar using the menu. Puppets take Floats, and the SDK's builder refuses to upload with a Bool</td></tr>
       <tr><td><code>VRC030</code></td><td><span class="tag tag-partial">warn</span></td><td>Custom expressions but the <strong>Expression Parameters</strong> reference is unassigned/missing/wrong type</td></tr>
       <tr><td><code>VRC031</code></td><td><span class="tag tag-partial">warn</span></td><td>As <code>VRC030</code>, for the <strong>Expression Menu</strong> reference</td></tr>
       <tr><td><code>VRC032</code></td><td><span class="tag tag-partial">warn</span></td><td>A custom playable layer references an animator controller whose guid is absent</td></tr>
@@ -59,14 +65,23 @@ avatar lint path/to/UnityProject --json           # LintReport (avatar schema li
       <tr><td><code>VRC048</code></td><td><span class="tag tag-stub">info</span></td><td>A state has no Motion assigned (plays nothing). Advisory &mdash; empty states are a common intentional idiom (e.g. a WD-off buffer state)</td></tr>
       <tr><td><code>VRC049</code></td><td><span class="tag tag-stub">info</span></td><td>An animation clip has <strong>no curves</strong> &mdash; a no-op asset, usually an authoring slip</td></tr>
       <tr><td><code>VRC050</code></td><td><span class="tag tag-partial">warn</span></td><td>A PhysBone's root transform can't be resolved in the file (a root inside a nested prefab/model instance is normal and not flagged)</td></tr>
-      <tr><td><code>VRC051</code></td><td><span class="tag tag-partial">warn</span></td><td>A PhysBone's root resolves but it moves <strong>zero</strong> transforms (no child bones, no endpoint) &mdash; it simulates nothing</td></tr>
+      <tr><td><code>VRC051</code></td><td><span class="tag tag-partial">warn</span></td><td>A PhysBone's root resolves but it moves <strong>zero</strong> transforms (no child bones and no endpoint, or several childless ones with Multi Child Type on Ignore) &mdash; it simulates nothing</td></tr>
       <tr><td><code>VRC052</code></td><td><span class="tag tag-partial">warn</span></td><td>A PhysBone's <code>colliders</code> list has slots but <strong>every</strong> slot is a null reference (an empty <code>colliders: []</code> is fine)</td></tr>
       <tr><td><code>VRC053</code></td><td><span class="tag tag-stub">info</span></td><td>The avatar exceeds a <strong>mobile hard cap</strong> (8 PhysBones, 64 affected transforms, 16 colliders, 64 collision checks, 16 contacts, 150 constraints, constraint depth 50) &mdash; VRChat then removes <em>all</em> of those components on Android/iOS, even with "Show Avatar"</td></tr>
+      <tr><td><code>VRC054</code></td><td><span class="tag tag-open">error</span></td><td>Over a <strong>hard limit</strong> that applies on every platform: 256 contacts, 80 <code>VRCRaycast</code>s or 16 <code>VRCHeadChop</code>s on an avatar, or 256 transforms under one PhysBone</td></tr>
+      <tr><td><code>VRC055</code></td><td><span class="tag tag-partial">warn</span></td><td>A contact has no collision tags, so it never touches anything</td></tr>
+      <tr><td><code>VRC056</code></td><td><span class="tag tag-partial">warn</span></td><td>A contact has more than 16 collision tags; VRChat uses the first 16</td></tr>
+      <tr><td><code>VRC057</code></td><td><span class="tag tag-partial">warn</span></td><td>A contact receiver has no parameter, so a hit does nothing (unless it writes to shaders)</td></tr>
+      <tr><td><code>VRC058</code></td><td><span class="tag tag-partial">warn</span></td><td>A <strong>Proximity</strong> receiver sets a parameter that isn't a Float in the avatar's controllers</td></tr>
+      <tr><td><code>VRC059</code></td><td><span class="tag tag-partial">warn</span></td><td>A contact receiver sets a parameter that nothing in the project declares &mdash; often a typo; names are case-sensitive</td></tr>
       <tr><td><code>VRC060</code></td><td><span class="tag tag-partial">warn</span></td><td>A MonoBehaviour's <code>m_Script</code> is null &mdash; Unity's "Missing (Mono Script)". The SDK's build validation refuses to upload with missing scripts</td></tr>
-      <tr><td><code>VRC061</code></td><td><span class="tag tag-stub">info</span></td><td>A renderer material uses a shader not in VRChat's Android/Quest mobile whitelist (<code>VRChat/Mobile/*</code>) &mdash; fine PC-only, blocks a Quest upload. Conservative: only positively-identified non-mobile shaders</td></tr>
+      <tr><td><code>VRC061</code></td><td><span class="tag tag-stub">info</span></td><td>A renderer material uses a shader not in VRChat's Android/Quest mobile whitelist (<code>VRChat/Mobile/*</code>, minus the world-only ones) &mdash; fine PC-only, blocks a Quest upload. Conservative: only positively-identified non-mobile shaders</td></tr>
       <tr><td><code>VRC062</code></td><td><span class="tag tag-partial">warn</span></td><td>A custom-layer animation drives a blendshape the descriptor <strong>registers as an eyelid</strong> &mdash; VRChat's eyelid driver writes registered shapes <em>after</em> the animators every frame, so the animation is silently overridden (the classic "my blink expression does nothing"). Fires regardless of <code>enableEyeLook</code>; resolves eyelid indices through the source FBX's morph channels in import order</td></tr>
       <tr><td><code>VRC063</code></td><td><span class="tag tag-partial">warn</span></td><td>A file, or objects in it, couldn't be read: unparseable YAML (the rest is still linted) or Unity's binary serialization. A binary <code>.asset</code> is only reported if an avatar uses it</td></tr>
       <tr><td><code>VRC064</code></td><td><span class="tag tag-stub">info</span></td><td>Unity constraint components on an avatar, which VRChat disables on Android/Quest</td></tr>
+      <tr><td><code>VRC065</code></td><td><span class="tag tag-partial">warn</span></td><td>DynamicBone components on an avatar. VRChat has deprecated them; convert them to PhysBones</td></tr>
+      <tr><td><code>VRC066</code></td><td><span class="tag tag-stub">info</span></td><td>Components VRChat disables on Android/Quest avatars: cameras, lights, audio sources, cloth, rigidbodies, colliders, joints</td></tr>
+      <tr><td><code>VRC070</code></td><td><span class="tag tag-partial">warn</span></td><td>An <strong>Avatar Parameter Driver</strong> writes to a built-in parameter, or copies from one; neither works</td></tr>
     </tbody>
   </table>
 </section>
@@ -100,7 +115,9 @@ avatar lint path/to/UnityProject --json           # LintReport (avatar schema li
     playable-layer references, viseme lip-sync incl. per-entry checks and the viseme&harr;source-FBX
     morph-channel cross-check, eye-look config, avatar-level Write-Defaults consistency); animator
     controllers; animation clips (<code>VRC046</code>&ndash;<code>VRC049</code>); PhysBones / Avatar Dynamics
-    (<code>VRC05x</code>); and project hygiene / Android (<code>VRC06x</code>). Not yet: contact setup.
+    (<code>VRC05x</code>); contacts and hard limits (<code>VRC054</code>&ndash;<code>VRC059</code>); project hygiene / Android
+    (<code>VRC06x</code>); and parameter drivers (<code>VRC070</code>). Objects tagged <code>EditorOnly</code> are
+    not part of the avatar, since Unity leaves them out of the build.
   </p>
   <p>
     The <code>VRC036</code>/<code>037</code> cross-check resolves the descriptor's playable-layer controllers

@@ -26,7 +26,7 @@ use std::collections::HashSet;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use crate::rewrite::PrefabRewriter;
+use crate::rewrite::{PrefabRewriter, merge_body};
 use crate::scene::{MONO_BEHAVIOUR, Scene};
 use crate::sdk3::{Curve, LimitType, PhysBoneSpec, VRC_PHYS_BONE};
 
@@ -424,6 +424,42 @@ impl Tuning {
         v
     }
 
+    /// The component's fields that are set, by their serialized names.
+    fn fields(&self) -> Vec<&'static str> {
+        [
+            ("version", self.version.is_some()),
+            ("integrationType", self.integration_type.is_some()),
+            ("multiChildType", self.multi_child_type.is_some()),
+            ("pull", self.pull.is_some()),
+            ("pullCurve", self.pull_curve.is_some()),
+            ("spring", self.spring.is_some()),
+            ("springCurve", self.spring_curve.is_some()),
+            ("stiffness", self.stiffness.is_some()),
+            ("stiffnessCurve", self.stiffness_curve.is_some()),
+            ("gravity", self.gravity.is_some()),
+            ("gravityCurve", self.gravity_curve.is_some()),
+            ("gravityFalloff", self.gravity_falloff.is_some()),
+            ("immobileType", self.immobile_type.is_some()),
+            ("immobile", self.immobile.is_some()),
+            ("immobileCurve", self.immobile_curve.is_some()),
+            ("radius", self.radius.is_some()),
+            ("radiusCurve", self.radius_curve.is_some()),
+            ("allowCollision", self.allow_collision.is_some()),
+            ("limitType", self.limit_type.is_some()),
+            ("maxAngleX", self.max_angle_x.is_some()),
+            ("maxAngleXCurve", self.max_angle_x_curve.is_some()),
+            ("maxAngleZ", self.max_angle_z.is_some()),
+            ("allowGrabbing", self.allow_grabbing.is_some()),
+            ("allowPosing", self.allow_posing.is_some()),
+            ("maxStretch", self.max_stretch.is_some()),
+            ("maxSquish", self.max_squish.is_some()),
+            ("isAnimated", self.is_animated.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(field, set)| set.then_some(field))
+        .collect()
+    }
+
     /// Apply over `spec`.
     pub fn apply(&self, spec: &mut PhysBoneSpec) {
         macro_rules! set {
@@ -515,8 +551,22 @@ pub fn set(
         let c = collider_on(rw.scene(), n)?;
         spec.colliders.retain(|x| *x != c);
     }
-    rw.replace_component_body(file_id, &spec.to_body())?;
+    write_spec(rw, file_id, &spec, &tuning.fields())?;
     Ok(info_of_spec(rw.scene(), file_id, &spec))
+}
+
+/// Write `spec` to PhysBone `file_id`, touching only the fields it changes.
+/// Write what differs between `spec` and the component, and the fields `asked` for in any case: the
+/// spec can't tell every stored value apart (a permission of "Other" reads as on).
+fn write_spec(
+    rw: &mut PrefabRewriter,
+    file_id: i64,
+    spec: &PhysBoneSpec,
+    asked: &[&str],
+) -> Result<()> {
+    let before = spec_of(rw.scene(), file_id)?.to_body();
+    let body = merge_body(rw.component_body(file_id)?, &before, &spec.to_body(), asked);
+    rw.replace_component_body(file_id, &body)
 }
 
 /// The `VRCPhysBoneCollider` component on the GameObject at `name` (unique name or path).
@@ -588,8 +638,21 @@ pub fn split(
                 );
             }
         }
-        targets.push(t);
+        if !targets.contains(&t) {
+            targets.push(t);
+        }
     }
+    for t in &targets {
+        let below = rw.scene().descendants(*t);
+        if let Some(inner) = targets.iter().find(|o| *o != t && below.contains(o)) {
+            bail!(
+                "'{}' is part of the chain at '{}'; name one of them",
+                rw.scene().path_of(*inner),
+                rw.scene().path_of(*t)
+            );
+        }
+    }
+    let parent_body = rw.component_body(file_id)?.to_string();
     let mut out = Vec::new();
     let mut parent_ignore = parent.ignore_transforms.clone();
     for t in targets {
@@ -608,7 +671,18 @@ pub fn split(
             .collect();
         tuning.apply(&mut spec);
         let seed = format!("physbone:{path}");
-        let id = rw.add_component(go, MONO_BEHAVIOUR, &spec.to_body(), &seed)?;
+        let mut body = merge_body(
+            &parent_body,
+            &parent.to_body(),
+            &spec.to_body(),
+            &tuning.fields(),
+        );
+        // The copy is a new object, not an instance of whatever prefab the original came from.
+        for link in ["m_CorrespondingSourceObject", "m_PrefabInstance"] {
+            let field = |id: i64| format!("Component:\n  {link}: {{fileID: {id}}}\n");
+            body = merge_body(&body, &field(1), &field(0), &[]);
+        }
+        let id = rw.add_component(go, MONO_BEHAVIOUR, &body, &seed)?;
         let chains_t = chains(rw.scene(), &spec);
         let bones: HashSet<i64> = chains_t.iter().flatten().copied().collect();
         let length = chains_t
@@ -627,7 +701,7 @@ pub fn split(
     }
     let mut parent = parent;
     parent.ignore_transforms = parent_ignore;
-    rw.replace_component_body(file_id, &parent.to_body())?;
+    write_spec(rw, file_id, &parent, &[])?;
     Ok(out)
 }
 
@@ -668,9 +742,6 @@ pub fn stretch(
     factor: f64,
     from_depth: usize,
 ) -> Result<StretchReport> {
-    if !(factor.is_finite() && factor > 0.0) {
-        bail!("stretch factor must be > 0 (got {factor})");
-    }
     stretch_with(rw, file_id, StretchAmount::Factor(factor), from_depth)
 }
 
@@ -710,7 +781,8 @@ pub fn stretch_chains(
     overrides: ChainOverrides<'_>,
 ) -> Result<StretchReport> {
     let factor = match amount {
-        StretchAmount::Factor(f) => f,
+        StretchAmount::Factor(f) if f.is_finite() && f > 0.0 => f,
+        StretchAmount::Factor(f) => bail!("stretch factor must be > 0 (got {f})"),
         StretchAmount::By(b) => {
             if !b.is_finite() {
                 bail!("stretch --by must be a finite length (got {b})");
@@ -817,7 +889,7 @@ pub fn stretch_chains(
     }
     if spec.endpoint_position.length() > 0.0 && factor.is_finite() {
         spec.endpoint_position = spec.endpoint_position.scale(factor);
-        rw.replace_component_body(file_id, &spec.to_body())?;
+        write_spec(rw, file_id, &spec, &[])?;
     }
     // Chain lengths after: recompute on a re-parsed scene (set_scalar edits the text only).
     let after_scene = PrefabRewriter::new(rw.text())?;
@@ -1079,10 +1151,20 @@ pub fn nudge(
         let tr = &scene.transforms[&hinge];
         let pw = scene.world(tr.parent);
         let d_local = pw.rotation.inverse().rotate(delta);
+        // A mirrored parent has a negative scale; one flattened to zero can't place the hinge.
+        if [pw.scale.x, pw.scale.y, pw.scale.z]
+            .iter()
+            .any(|s| s.abs() < 1e-9)
+        {
+            bail!(
+                "'{}' is below an object scaled to zero",
+                scene.path_of(hinge)
+            );
+        }
         let d_local = crate::math::Vec3::new(
-            d_local.x / pw.scale.x.max(1e-9),
-            d_local.y / pw.scale.y.max(1e-9),
-            d_local.z / pw.scale.z.max(1e-9),
+            d_local.x / pw.scale.x,
+            d_local.y / pw.scale.y,
+            d_local.z / pw.scale.z,
         );
         plan.push((
             hinge,
@@ -1234,6 +1316,95 @@ mod tests {
         );
         // Curve text is linear: middle key of the spring curve has secant slopes.
         assert!(rw.text().contains("inSlope: -0.4\n      outSlope: -0.8"));
+    }
+
+    #[test]
+    fn set_writes_what_was_asked_even_if_it_reads_the_same() {
+        // "Other" (2) reads as on, and a curve is read without its tangents.
+        let text = prefab().replace("  allowGrabbing: 1\n", "  allowGrabbing: 2\n");
+        assert!(text.contains("  allowGrabbing: 2\n"));
+        let curve = Some(Curve::parse("0:0,1:1").unwrap());
+        let mut rw = PrefabRewriter::new(&text).unwrap();
+        let with_curve = Tuning {
+            pull_curve: curve.clone(),
+            ..Default::default()
+        };
+        set(&mut rw, 900, &with_curve, &[], &[], &[], &[]).unwrap();
+        assert!(rw.text().contains("  allowGrabbing: 2\n"), "not asked for");
+        assert!(rw.text().contains("inSlope: 1\n"));
+        let smooth = rw.text().replace("Slope: 1\n", "Slope: 0\n");
+        let mut rw = PrefabRewriter::new(&smooth).unwrap();
+        let t = Tuning {
+            allow_grabbing: Some(true),
+            ..with_curve
+        };
+        set(&mut rw, 900, &t, &[], &[], &[], &[]).unwrap();
+        assert!(rw.text().contains("  allowGrabbing: 1\n"));
+        assert!(rw.text().contains("inSlope: 1\n") && !rw.text().contains("inSlope: 0\n"));
+    }
+
+    #[test]
+    fn every_tuning_field_is_a_component_field() {
+        let curve = || Some(Curve::parse("0:0,1:1").unwrap());
+        let t = Tuning {
+            version: Some(1),
+            integration_type: Some(1),
+            multi_child_type: Some(1),
+            pull: Some(1.0),
+            pull_curve: curve(),
+            spring: Some(1.0),
+            spring_curve: curve(),
+            stiffness: Some(1.0),
+            stiffness_curve: curve(),
+            gravity: Some(1.0),
+            gravity_curve: curve(),
+            gravity_falloff: Some(1.0),
+            immobile_type: Some(1),
+            immobile: Some(1.0),
+            immobile_curve: curve(),
+            radius: Some(1.0),
+            radius_curve: curve(),
+            allow_collision: Some(true),
+            limit_type: Some(LimitType::Angle),
+            max_angle_x: Some(1.0),
+            max_angle_x_curve: curve(),
+            max_angle_z: Some(1.0),
+            allow_grabbing: Some(true),
+            allow_posing: Some(true),
+            max_stretch: Some(1.0),
+            max_squish: Some(1.0),
+            is_animated: Some(true),
+        };
+        let body = PhysBoneSpec::new(1).to_body();
+        assert_eq!(t.fields().len(), t.changes().len());
+        for field in t.fields() {
+            assert!(body.contains(&format!("\n  {field}:")), "{field}");
+        }
+    }
+
+    #[test]
+    fn mirrored_and_flattened_parents() {
+        // The hinges' parent, Hair, is the one at y 0.5.
+        let scaled = |z: &str| {
+            prefab().replace(
+                "y: 0.5, z: 0}\n  m_LocalScale: {x: 1, y: 1, z: 1}",
+                &format!("y: 0.5, z: 0}}\n  m_LocalScale: {{x: 1, y: 1, z: {z}}}"),
+            )
+        };
+        let mut rw = PrefabRewriter::new(&scaled("-1")).unwrap();
+        nudge(&mut rw, 900, 0.05, 0.01, 1, &[]).unwrap();
+        let again = PrefabRewriter::new(rw.text()).unwrap();
+        let p = again.scene().transforms[&405].local.position;
+        assert!(
+            (p.z + 0.05).abs() < 1e-6 && (p.y - 0.11).abs() < 1e-6,
+            "{p:?}"
+        );
+        let mut rw = PrefabRewriter::new(&scaled("0")).unwrap();
+        assert!(nudge(&mut rw, 900, 0.05, 0.0, 1, &[]).is_err());
+        for factor in [0.0, -1.0, f64::NAN] {
+            let amount = StretchAmount::Factor(factor);
+            assert!(stretch_chains(&mut rw, 900, amount, 1, &[]).is_err());
+        }
     }
 
     #[test]
@@ -1389,5 +1560,71 @@ mod tests {
         assert!((again.scene().transforms[&405].local.position.y - 0.1).abs() < 1e-9);
         assert!(stretch(&mut rw, 900, 0.0, 2).is_err());
         assert!(stretch(&mut rw, 900, 1.2, 0).is_err());
+    }
+
+    /// The fixture as it looks once a user has worked on it: disabled, a smooth curve, permissions
+    /// set to "Other", fields this crate doesn't model.
+    fn hand_edited() -> String {
+        let key = "    - serializedVersion: 3\n      time: 0\n      value: 1\n      inSlope: 0.7\n      outSlope: 0.7\n      tangentMode: 34\n      weightedMode: 0\n      inWeight: 0\n      outWeight: 0\n";
+        let text = prefab()
+            .replace("  m_Enabled: 1\n", "  m_Enabled: 0\n")
+            .replace("  foldout_forces: 1\n", "  foldout_forces: 0\n")
+            .replace("  allowGrabbing: 1\n", "  allowGrabbing: 2\n")
+            .replace(
+                "  boneOpacity: 0.5\n",
+                "  boneOpacity: 0.9\n  fromANewerSdk:\n  - {fileID: 5}\n",
+            )
+            .replace(
+                "  stiffnessCurve:\n    serializedVersion: 2\n    m_Curve: []\n",
+                &format!("  stiffnessCurve:\n    serializedVersion: 2\n    m_Curve:\n{key}"),
+            );
+        assert!(text.contains("tangentMode: 34") && text.contains("fromANewerSdk"));
+        text
+    }
+
+    #[test]
+    fn set_changes_only_what_was_asked() {
+        for crlf in [false, true] {
+            let mut before = hand_edited();
+            if crlf {
+                before = before.replace('\n', "\r\n");
+            }
+            let mut rw = PrefabRewriter::new(&before).unwrap();
+            let t = Tuning {
+                pull: Some(0.3),
+                ..Default::default()
+            };
+            set(&mut rw, 900, &t, &[], &[], &[], &[]).unwrap();
+            assert_eq!(rw.text(), before.replace("  pull: 0.1", "  pull: 0.3"));
+        }
+    }
+
+    #[test]
+    fn split_keeps_the_settings_it_copies() {
+        let mut rw = PrefabRewriter::new(&hand_edited()).unwrap();
+        let out = split(&mut rw, 900, &["B".into()], &Tuning::default()).unwrap();
+        let (_, new) = rw
+            .text()
+            .split_once(&format!("&{}\n", out[0].file_id))
+            .unwrap();
+        for kept in [
+            "m_Enabled: 0",
+            "allowGrabbing: 2",
+            "tangentMode: 34",
+            "fromANewerSdk",
+        ] {
+            assert!(new.contains(kept), "{kept}\n{new}");
+        }
+    }
+
+    #[test]
+    fn split_gives_each_chain_one_component() {
+        let mut rw = PrefabRewriter::new(&prefab()).unwrap();
+        let named_twice = ["B".into(), "Hips/Hair/B".into()];
+        let out = split(&mut rw, 900, &named_twice, &Tuning::default()).unwrap();
+        assert_eq!(out.len(), 1);
+        let mut rw = PrefabRewriter::new(&prefab()).unwrap();
+        let nested = ["B".into(), "Hips/Hair/B/B2".into()];
+        assert!(split(&mut rw, 900, &nested, &Tuning::default()).is_err());
     }
 }

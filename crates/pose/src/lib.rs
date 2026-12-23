@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use avatar_armature::{HumanBone, HumanoidMapping, Skeleton};
 use avatar_fbx::{FbxScene, LocalTransform};
 use avatar_mesh::RawMesh;
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
 
 /// Load a 4×4 from FBX's 16 row-major doubles. FBX is row-major with row-vectors; glam is
 /// column-major with column-vectors, so the *same* 16 contiguous floats fed to `from_cols_array`
@@ -31,10 +31,9 @@ pub fn mat4_from_fbx(m: &[f64; 16]) -> Mat4 {
     Mat4::from_cols_array(&m.map(|x| x as f32))
 }
 
-/// Convert an FBX `Lcl` TRS (Euler degrees, XYZ order) to a local matrix. Used only for bones that
-/// carry no skin cluster (twist/accessory bones); it ignores `PreRotation`/pivots, which
-/// `avatar-fbx` does not read — acceptable because such bones drive no vertices.
-/// An FBX node's local matrix from its `Lcl Translation/Rotation/Scaling` (XYZ Euler, degrees).
+/// An FBX node's local matrix from its `Lcl Translation/Rotation/Scaling` (Euler degrees). FBX's
+/// default `XYZ` order turns about the fixed X axis first and Z last, so the matrix is
+/// `Rz · Ry · Rx`: glam's `ZYX`, not its `XYZ`.
 /// Note: `PreRotation`/pivots are not folded in — this is the plain Lcl TRS, which is what a
 /// Blender-style export carries on mesh and armature nodes.
 pub fn lcl_to_mat4(t: &LocalTransform) -> Mat4 {
@@ -42,10 +41,10 @@ pub fn lcl_to_mat4(t: &LocalTransform) -> Mat4 {
     let [rx, ry, rz] = t.rotation.unwrap_or([0.0; 3]);
     let [sx, sy, sz] = t.scaling.unwrap_or([1.0; 3]);
     let rot = Quat::from_euler(
-        EulerRot::XYZ,
-        (rx as f32).to_radians(),
-        (ry as f32).to_radians(),
+        EulerRot::ZYX,
         (rz as f32).to_radians(),
+        (ry as f32).to_radians(),
+        (rx as f32).to_radians(),
     );
     Mat4::from_scale_rotation_translation(
         Vec3::new(sx as f32, sy as f32, sz as f32),
@@ -335,29 +334,52 @@ pub fn cpu_skin(mesh: &RawMesh, skin: &[VertexSkin], palette: &[Mat4]) -> Vec<[f
     mesh.positions
         .iter()
         .enumerate()
-        .map(|(k, p)| {
-            let v = Vec3::from_array(*p);
-            // A vertex with no skin entry, or an influence pointing past the palette, passes through
-            // unskinned rather than panicking — `cpu_skin` is a headless/testing path and must not
-            // crash on a malformed or mis-sized mesh/skin/palette triple.
-            let Some(&s) = skin.get(k) else {
-                return *p;
-            };
-            let mut m = Mat4::ZERO;
-            for i in 0..4 {
-                if s.weights[i] != 0.0
-                    && let Some(j) = palette.get(s.joints[i] as usize)
-                {
-                    m += j.mul_scalar(s.weights[i]);
-                }
-            }
-            // A vertex with no influence (shouldn't happen after normalization) passes through.
-            if m == Mat4::ZERO {
-                m = Mat4::IDENTITY;
-            }
-            m.transform_point3(v).to_array()
+        .map(|(k, p)| match blend(skin.get(k), palette) {
+            Some(m) => m.transform_point3(Vec3::from_array(*p)).to_array(),
+            None => *p,
         })
         .collect()
+}
+
+/// [`cpu_skin`] for the mesh's normals (by the inverse-transpose of the same blended matrix, so a
+/// non-uniformly stretched bone keeps them perpendicular). `None` if the mesh has none.
+pub fn cpu_skin_normals(
+    mesh: &RawMesh,
+    skin: &[VertexSkin],
+    palette: &[Mat4],
+) -> Option<Vec<[f32; 3]>> {
+    let turn = |(k, n): (usize, &[f32; 3])| {
+        let Some(m) = blend(skin.get(k), palette) else {
+            return *n;
+        };
+        let turned = Mat3::from_mat4(m).inverse().transpose() * Vec3::from_array(*n);
+        turned.try_normalize().map_or(*n, |n| n.to_array())
+    };
+    Some(
+        mesh.normals
+            .as_ref()?
+            .iter()
+            .enumerate()
+            .map(turn)
+            .collect(),
+    )
+}
+
+/// A vertex's blended bone matrix. `None` if nothing usable influences it.
+fn blend(skin: Option<&VertexSkin>, palette: &[Mat4]) -> Option<Mat4> {
+    // A vertex with no skin entry, or an influence pointing past the palette, passes through
+    // unskinned rather than panicking — `cpu_skin` is a headless/testing path and must not
+    // crash on a malformed or mis-sized mesh/skin/palette triple.
+    let s = skin?;
+    let mut m = Mat4::ZERO;
+    for i in 0..4 {
+        if s.weights[i] != 0.0
+            && let Some(j) = palette.get(s.joints[i] as usize)
+        {
+            m += j.mul_scalar(s.weights[i]);
+        }
+    }
+    (m != Mat4::ZERO).then_some(m)
 }
 
 /// Sort influences by weight desc, clamp to 4, renormalize to sum 1. Empty → bind to bone 0.
@@ -546,12 +568,47 @@ mod tests {
 
     #[test]
     fn euler_xyz_rotation_direction() {
-        // Pin glam's EulerRot::XYZ against a known FBX Lcl Rotation of 90° about Z: x-axis -> y.
+        // A known FBX Lcl Rotation of 90° about Z: x-axis -> y.
         let t = LocalTransform {
             rotation: Some([0.0, 0.0, 90.0]),
             ..Default::default()
         };
         let m = lcl_to_mat4(&t);
         assert!((m.transform_vector3(Vec3::X) - Vec3::Y).length() < 1e-5);
+    }
+
+    #[test]
+    fn lcl_rotation_turns_about_x_first() {
+        // X first: +Y -> +Z, then about Y: +Z -> +X. (The other order leaves +Y at +Z.)
+        let t = LocalTransform {
+            rotation: Some([90.0, 90.0, 0.0]),
+            ..Default::default()
+        };
+        let y = lcl_to_mat4(&t).transform_vector3(Vec3::Y);
+        assert!((y - Vec3::X).length() < 1e-5, "{y}");
+    }
+
+    #[test]
+    fn skinned_normals_stay_perpendicular_under_stretch() {
+        // A 45° slope in XY, stretched ×3 along X.
+        let mesh = RawMesh {
+            model_id: 0,
+            positions: vec![[0.0; 3], [0.0; 3]],
+            normals: Some(vec![[0.6, 0.8, 0.0]; 2]),
+            uvs: None,
+            indices: vec![],
+            control_point_of_vertex: vec![0, 1],
+            skin: None,
+            materials: vec![],
+            material_of_triangle: vec![],
+            polygon_of_triangle: vec![],
+        };
+        let palette = [Mat4::from_scale(Vec3::new(3.0, 1.0, 1.0))];
+        // The second vertex has no skin entry and passes through.
+        let n = cpu_skin_normals(&mesh, &[VertexSkin::default()], &palette).unwrap();
+        let tangent = Vec3::new(-0.8 * 3.0, 0.6, 0.0);
+        assert!(Vec3::from(n[0]).dot(tangent).abs() < 1e-5);
+        assert!((Vec3::from(n[0]).length() - 1.0).abs() < 1e-5);
+        assert_eq!(n[1], [0.6, 0.8, 0.0]);
     }
 }

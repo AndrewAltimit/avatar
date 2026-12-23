@@ -271,6 +271,7 @@ dependencies = [
  "avatar-mesh",
  "avatar-testkit",
  "fbxcel",
+ "flate2",
 ]
 
 [[package]]

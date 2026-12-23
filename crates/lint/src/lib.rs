@@ -19,14 +19,17 @@ use avatar_vrc_descriptor::dynamics::{
     Hierarchy, PhysBoneRoot, VrcComponent, is_unity_constraint, mobile_caps_exceeded,
 };
 use avatar_vrc_descriptor::{
-    AssetRef, AvatarDescriptor, CONTROL_TYPE_SUB_MENU, ExpressionParameters, ExpressionsMenu,
-    MAX_MENU_CONTROLS, MAX_PARAMETERS, SYNC_BUDGET_BITS, VISEME_COUNT, ValueType, VrcAsset,
-    avatars_in, extract,
+    AssetRef, AvatarDescriptor, CONTROL_TYPE_SUB_MENU, CONTROL_TYPES_PUPPET, ExpressionParameters,
+    ExpressionsMenu, MAX_MENU_CONTROLS, MAX_PARAMETERS, SYNC_BUDGET_BITS, VISEME_COUNT, ValueType,
+    VrcAsset, avatars_in, editor_only_documents, extract,
 };
 use serde::Serialize;
 
 mod builtins;
+mod contacts;
+mod rules;
 use builtins::BUILTIN_PARAMETERS;
+pub use rules::{RULES, Rule, RuleControl};
 
 /// How serious a lint finding is: an `Error` is something VRChat will reject or that breaks the
 /// avatar, a `Warn` is a likely-but-uncertain problem, and `Info` is advisory only.
@@ -266,6 +269,7 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
         if !unread_parameters {
             check_menu_param_refs(file, menu, &declared_params, &mut diagnostics);
         }
+        check_menu_writes(file, menu, &mut diagnostics);
         check_menu_empty_controls(file, menu, &mut diagnostics);
         check_sub_menus(file, menu, &guid_to_path, &mut diagnostics);
     }
@@ -308,6 +312,16 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
         .iter()
         .map(|(rel, f)| (rel.as_str(), f))
         .collect();
+    let menus_by_guid: BTreeMap<&str, (&str, &ExpressionsMenu)> = menu_assets
+        .iter()
+        .filter_map(|(rel, m)| Some((path_to_guid.get(rel)?.as_str(), (rel.as_str(), m))))
+        .collect();
+    check_puppets(
+        &descriptors,
+        &params_by_guid,
+        &menus_by_guid,
+        &mut diagnostics,
+    );
     unreadable.report_binary_expressions(&descriptors, &guid_to_path, &mut diagnostics);
     for (file, desc) in &descriptors {
         check_descriptor_refs(
@@ -376,6 +390,7 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
     for (file, controller) in &controllers {
         check_controller(file, controller, &mut diagnostics);
         check_controller_motions(file, controller, &guid_to_path, &mut diagnostics);
+        check_parameter_drivers(file, controller, &mut diagnostics);
     }
 
     // --- Animation-clip rules ---
@@ -412,24 +427,55 @@ pub fn run_in(source: &dyn ProjectSource, project: &UnityProject) -> Result<Lint
     for (file, _) in &descriptors {
         *avatar_count.entry(file).or_default() += 1;
     }
-    for (file, parsed) in &prefab_scene_files {
-        if let Some(&avatars) = avatar_count.get(file.as_str()) {
-            for avatar in avatars_in(parsed) {
-                check_unity_constraints(file, &avatar.file, &mut diagnostics);
-                // The totals only describe the avatar if they include nothing else.
-                if avatars == 1 || avatar.isolated {
-                    check_mobile_caps(file, &avatar.file, &mut diagnostics);
-                }
-                check_mobile_shaders(
+    // Every parameter name anything in the project declares.
+    let declared_anywhere: BTreeSet<&str> = controllers
+        .iter()
+        .chain(&package.controllers)
+        .flat_map(|(_, c)| c.parameter_names())
+        .chain(declared_params.iter().map(String::as_str))
+        .collect();
+    let avatar_files: Vec<(&str, &UnityFile, usize)> = prefab_scene_files
+        .iter()
+        .filter_map(|(file, parsed)| {
+            let avatars = *avatar_count.get(file.as_str())?;
+            Some((file.as_str(), parsed, avatars))
+        })
+        .collect();
+    let checked = par_map(&avatar_files, |&(file, parsed, avatars)| {
+        // Both list a file's descriptors in document order.
+        let descs = descriptors.iter().filter(|(rel, _)| rel == file);
+        let mut checked = Vec::new();
+        for (avatar, (_, desc)) in avatars_in(parsed).into_iter().zip(descs) {
+            let mut found = Vec::new();
+            check_unity_constraints(file, &avatar.file, &mut found);
+            contacts::check_dynamic_bones(file, &avatar.file, &mut found);
+            contacts::check_mobile_components(file, &avatar.file, &mut found);
+            // These only describe the avatar if its objects can be told from everyone else's.
+            if avatars == 1 || avatar.isolated {
+                check_mobile_caps(file, &avatar.file, &mut found);
+                contacts::check_hard_limits(file, &avatar.file, &mut found);
+                contacts::check_contacts(
+                    file,
                     &avatar.file,
-                    &guid_to_path,
-                    source,
-                    &project.root,
-                    &mut reported_materials,
-                    &mut diagnostics,
+                    &contacts::AvatarAnimators::of(desc, &controllers_by_guid),
+                    &declared_anywhere,
+                    &mut found,
                 );
             }
+            checked.push((avatar.file, found));
         }
+        checked
+    });
+    for (avatar, found) in checked.into_iter().flatten() {
+        diagnostics.extend(found);
+        check_mobile_shaders(
+            &avatar,
+            &guid_to_path,
+            source,
+            &project.root,
+            &mut reported_materials,
+            &mut diagnostics,
+        );
     }
 
     Ok(LintReport {
@@ -573,6 +619,111 @@ fn check_menu_param_refs(
                 ),
             });
         }
+    }
+}
+
+/// VRC024: a menu control that sets one of VRChat's built-in parameters, which are read-only
+/// (<https://creators.vrchat.com/avatars/animator-parameters/#built-in-parameters>).
+fn check_menu_writes(file: &str, menu: &ExpressionsMenu, out: &mut Vec<Diagnostic>) {
+    for control in &menu.controls {
+        let written: BTreeSet<&String> = control
+            .parameter
+            .iter()
+            .chain(&control.sub_parameters)
+            .collect();
+        for name in written.into_iter().filter(|n| is_builtin(n)) {
+            out.push(Diagnostic {
+                severity: Severity::Warn,
+                code: "VRC024",
+                message: format!(
+                    "Menu control '{}' sets '{name}', a built-in VRChat parameter; those are read-only, so it does nothing",
+                    control.name
+                ),
+                file: Some(file.to_string()),
+                hint: Some("Point the control at a custom parameter of your own.".into()),
+            });
+        }
+    }
+}
+
+/// VRC025: a puppet control sweeping a Bool. Puppets take Floats, and the SDK's builder refuses a
+/// Bool (<https://creators.vrchat.com/avatars/expression-menu-and-controls/#types-of-controls>).
+///
+/// Judged by the parameters of an avatar that has the menu: another avatar in the project may well
+/// use the same name for something else.
+fn check_puppets(
+    descriptors: &[(String, AvatarDescriptor)],
+    params_by_guid: &BTreeMap<&str, &ExpressionParameters>,
+    menus_by_guid: &BTreeMap<&str, (&str, &ExpressionsMenu)>,
+    out: &mut Vec<Diagnostic>,
+) {
+    let mut swept: BTreeSet<(&str, &str, &str)> = BTreeSet::new();
+    for (_, desc) in descriptors {
+        let guid = desc.expression_parameters.guid.as_deref();
+        let Some(params) = guid.and_then(|g| params_by_guid.get(g)) else {
+            continue;
+        };
+        let bools: BTreeSet<&str> = params
+            .parameters
+            .iter()
+            .filter(|p| p.value_type == ValueType::Bool)
+            .map(|p| p.name.as_str())
+            .collect();
+        let mut seen = BTreeSet::new();
+        let mut queue: Vec<&str> = desc.expressions_menu.guid.as_deref().into_iter().collect();
+        while let Some(guid) = queue.pop() {
+            let Some((file, menu)) = menus_by_guid.get(guid).filter(|_| seen.insert(guid)) else {
+                continue;
+            };
+            for control in &menu.controls {
+                queue.extend(control.sub_menu.guid.as_deref());
+                if CONTROL_TYPES_PUPPET.contains(&control.control_type) {
+                    let moved = control.sub_parameters.iter().map(String::as_str);
+                    let moved = moved.filter(|n| bools.contains(n));
+                    swept.extend(moved.map(|name| (*file, control.name.as_str(), name)));
+                }
+            }
+        }
+    }
+    for (file, control, name) in swept {
+        out.push(Diagnostic {
+            severity: Severity::Error,
+            code: "VRC025",
+            message: format!(
+                "Puppet control '{control}' moves '{name}', which is a Bool; the SDK's builder rejects it"
+            ),
+            file: Some(file.to_string()),
+            hint: Some(
+                "Declare the parameter as a Float, or use a Toggle or Button for a Bool.".into(),
+            ),
+        });
+    }
+}
+
+/// VRC070: an Avatar Parameter Driver operation on a built-in parameter: those can't be driven, nor
+/// copied from (<https://creators.vrchat.com/avatars/state-behaviors/#avatar-parameter-driver>).
+fn check_parameter_drivers(file: &str, c: &AnimatorController, out: &mut Vec<Diagnostic>) {
+    let ops = &c.driver_operations;
+    let written = ops.iter().map(|op| (op.destination.as_str(), "write to"));
+    let read = ops
+        .iter()
+        .filter_map(|op| Some((op.source.as_deref()?, "copy from")));
+    let builtins: BTreeSet<(&str, &str)> = written
+        .chain(read)
+        .filter(|(name, _)| is_builtin(name))
+        .collect();
+    for (name, verb) in builtins {
+        out.push(Diagnostic {
+            severity: Severity::Warn,
+            code: "VRC070",
+            message: format!(
+                "An Avatar Parameter Driver is set to {verb} '{name}', a built-in VRChat parameter, which doesn't work"
+            ),
+            file: Some(file.to_string()),
+            hint: Some(
+                "Drive a custom parameter instead; to react to a built-in one, use it in a transition or blend tree.".into(),
+            ),
+        });
     }
 }
 
@@ -1473,7 +1624,8 @@ fn check_empty_clips(clips: &[(String, AnimationClip)], out: &mut Vec<Diagnostic
 }
 
 /// VRC012: a declared expression parameter that nothing in the *whole project* uses — no menu
-/// control, no animator transition condition, no blend tree, anywhere. A superset of VRC036 (which
+/// control, animator transition condition, blend tree, state (motion time, speed, …), or parameter
+/// driver, anywhere. A superset of VRC036 (which
 /// is per-descriptor and only sees the controllers a single descriptor's playable layers resolve),
 /// so it's intentionally Info: it has a high false-positive rate (a name can be supplied by OSC,
 /// contacts, or a build-time tool). Built-ins and the default-layer expression params are excluded.
@@ -1504,6 +1656,11 @@ fn check_orphan_expression_params<'a>(
                 used.insert(name);
             }
         }
+        used.extend(c.state_parameters.iter().map(String::as_str));
+        for op in &c.driver_operations {
+            used.insert(&op.destination);
+            used.extend(op.source.as_deref());
+        }
     }
 
     for (file, params) in parameter_assets {
@@ -1524,7 +1681,7 @@ fn check_orphan_expression_params<'a>(
                 severity: Severity::Info,
                 code: "VRC012",
                 message: format!(
-                    "Expression parameter '{name}' is referenced by no menu control, animator condition, or blend tree anywhere in the project"
+                    "Expression parameter '{name}' is referenced by no menu control or animator controller anywhere in the project"
                 ),
                 file: Some(file.to_string()),
                 hint: Some(
@@ -1540,9 +1697,17 @@ fn check_orphan_expression_params<'a>(
 /// prefab/model instance is normal and can't be judged from this file, so the first two skip it.
 fn check_physbones(file: &str, parsed: &UnityFile, out: &mut Vec<Diagnostic>) {
     let hierarchy = Hierarchy::of(parsed);
+    let physbones: Vec<&avatar_unity_yaml::UnityDocument> = parsed
+        .monobehaviours()
+        .filter(|d| VrcComponent::of(&d.body) == Some(VrcComponent::PhysBone))
+        .collect();
+    if physbones.is_empty() {
+        return;
+    }
+    let editor_only = editor_only_documents(parsed);
 
-    for doc in &parsed.documents {
-        if !doc.is_monobehaviour() || VrcComponent::of(&doc.body) != Some(VrcComponent::PhysBone) {
+    for doc in physbones {
+        if editor_only.contains(&doc.file_id) {
             continue;
         }
         let body = &doc.body;
@@ -1564,11 +1729,20 @@ fn check_physbones(file: &str, parsed: &UnityFile, out: &mut Vec<Diagnostic>) {
             }
             PhysBoneRoot::Local(root) => {
                 let reach = hierarchy.physbone_reach(root, body);
-                if reach.affected == 0 && !reach.partial {
+                let still = if reach.immobile {
+                    Some(
+                        "its root has several childless bones, and with Multi Child Type set to Ignore those need an endpoint",
+                    )
+                } else if reach.affected == 0 && !reach.partial {
+                    Some("its root has no child bones and no endpoint")
+                } else {
+                    None
+                };
+                if let Some(why) = still {
                     out.push(Diagnostic {
                         severity: Severity::Warn,
                         code: "VRC051",
-                        message: "A PhysBone moves no transforms (its root has no child bones and no endpoint)".into(),
+                        message: format!("A PhysBone moves no transforms ({why})"),
                         file: Some(file.to_string()),
                         hint: Some(
                             "Point the Root Transform at a bone with child bones, or set a non-zero Endpoint Position.".into(),
@@ -1684,6 +1858,16 @@ fn check_missing_scripts(file: &str, parsed: &UnityFile, out: &mut Vec<Diagnosti
 const UNITY_BUILTIN_SHADER_GUID: &str = "0000000000000000f000000000000000";
 /// The prefix of VRChat's Android/Quest-whitelisted avatar shaders.
 const MOBILE_SHADER_PREFIX: &str = "VRChat/Mobile/";
+/// The ones under that prefix that are for worlds only.
+/// <https://creators.vrchat.com/platforms/android/quest-content-limitations/#shaders>
+const WORLD_ONLY_SHADERS: &[&str] = &["Lightmapped", "Skybox", "Supersampled UI"];
+
+fn is_mobile_avatar_shader(name: &str) -> bool {
+    name.strip_prefix(MOBILE_SHADER_PREFIX).is_some_and(|rest| {
+        let last = rest.rsplit('/').next().unwrap_or(rest);
+        !WORLD_ONLY_SHADERS.contains(&last)
+    })
+}
 
 /// VRC061 (advisory): a material on one of the avatar's renderers uses a shader that is not in
 /// VRChat's Android/Quest mobile whitelist (`VRChat/Mobile/*`). Fine for a PC-only avatar —
@@ -1701,8 +1885,8 @@ fn check_mobile_shaders(
     out: &mut Vec<Diagnostic>,
 ) {
     for doc in &parsed.documents {
-        // SkinnedMeshRenderer (137) and MeshRenderer (23) carry m_Materials directly.
-        if !matches!(doc.class_id, 137 | 23) {
+        // Skinned mesh, mesh, particle system, trail, and line renderers.
+        if !matches!(doc.class_id, 137 | 23 | 199 | 96 | 120) {
             continue;
         }
         let Some(materials) = doc.body["m_Materials"].as_vec() else {
@@ -1723,10 +1907,7 @@ fn check_mobile_shaders(
             else {
                 continue;
             };
-            let is_mobile = shader
-                .as_deref()
-                .is_some_and(|n| n.starts_with(MOBILE_SHADER_PREFIX));
-            if is_mobile {
+            if shader.as_deref().is_some_and(is_mobile_avatar_shader) {
                 continue;
             }
             let which = match shader.as_deref() {

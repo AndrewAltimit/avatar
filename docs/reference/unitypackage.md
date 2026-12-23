@@ -57,7 +57,7 @@ asset the package doesn't contain is a note rather than a warning.
 ## Extracting — `avatar unitypackage extract -o <dir>`
 
 `extract` reconstructs a normal Unity project tree under the destination: each asset at
-`<dest>/<pathname>` with its `.meta` written as `<dest>/<pathname>.meta`. Because the lint/stats and
+`<dest>/<pathname>` with its `.meta` (folders have one too) written as `<dest>/<pathname>.meta`. Because the lint/stats and
 FBX/armature tools only need files on disk plus the `.meta` GUID index, an extracted package is
 immediately consumable:
 

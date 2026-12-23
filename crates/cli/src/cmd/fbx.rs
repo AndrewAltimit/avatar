@@ -641,7 +641,7 @@ pub fn reslot(args: &ReslotArgs) -> Result<()> {
         }
     }
     let changed = doc.set_polygon_materials(model_id, &changes)?;
-    doc.write(out)?;
+    crate::cmd::write_atomically(out, &doc.to_bytes()?)?;
     if !args.json {
         println!(
             "  {changed} polygon(s) changed slot; wrote {}",
@@ -897,7 +897,7 @@ pub fn armature_fix(args: &FixArgs) -> Result<()> {
                 }
             }
             let applied = apply_plan(&mut doc, &plan)?;
-            doc.write(out)?;
+            crate::cmd::write_atomically(out, &doc.to_bytes()?)?;
             if !args.json {
                 println!("\n  applied {applied} edit(s); wrote {}", out.display());
                 let flagged = plan.flagged().count();

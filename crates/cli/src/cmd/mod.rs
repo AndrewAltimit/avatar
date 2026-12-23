@@ -76,6 +76,15 @@ pub(crate) fn write_out_guarded(
 /// program holds it open) the ones before it are put back. A failure never leaves half a set, which
 /// would make commands like `anim-gen puppet` refuse a second attempt.
 pub(crate) fn write_files_guarded(files: &[(&Path, &str)], guard: WriteGuard) -> Result<bool> {
+    // The last write would silently undo the ones before it.
+    for (i, (path, _)) in files.iter().enumerate() {
+        if files[..i]
+            .iter()
+            .any(|(earlier, _)| same_file(earlier, path))
+        {
+            bail!("{} would be written twice", path.display());
+        }
+    }
     if guard.dry_run {
         for (path, text) in files {
             let exists = if path.exists() {
@@ -105,7 +114,7 @@ pub(crate) fn write_files_guarded(files: &[(&Path, &str)], guard: WriteGuard) ->
             if is_device(path) {
                 return Ok(None); // nothing to rename over; written directly below
             }
-            StagedWrite::new(path, text)
+            StagedWrite::new(path, text.as_bytes())
                 .map(Some)
                 .with_context(|| format!("writing {}", path.display()))
         })
@@ -153,6 +162,24 @@ pub(crate) fn write_files_guarded(files: &[(&Path, &str)], guard: WriteGuard) ->
     Ok(true)
 }
 
+/// Whether two paths name one file, by whichever spelling.
+pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
+    if is_device(a) {
+        return false;
+    }
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// Replace `path` with `bytes` in one step, so that a full disk or a crash leaves the old file.
+pub(crate) fn write_atomically(path: &Path, bytes: &[u8]) -> Result<()> {
+    let written = if is_device(path) {
+        std::fs::write(path, bytes).map_err(Into::into)
+    } else {
+        StagedWrite::new(path, bytes).and_then(|staged| Ok(staged.commit()?))
+    };
+    written.with_context(|| format!("writing {}", path.display()))
+}
+
 /// Whether `path` names a device or pipe (`/dev/null`, `/dev/stdout`, `NUL`) rather than a file.
 fn is_device(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir())
@@ -168,7 +195,7 @@ struct StagedWrite {
 }
 
 impl StagedWrite {
-    fn new(path: &Path, text: &str) -> Result<Self> {
+    fn new(path: &Path, bytes: &[u8]) -> Result<Self> {
         static COUNTER: AtomicU32 = AtomicU32::new(0);
         // Write through a symlink, as a plain write would, instead of replacing the link.
         let target = if path.is_symlink() {
@@ -197,7 +224,7 @@ impl StagedWrite {
         // Declared before `file`, so on an error the handle is closed before the file is deleted.
         let staged = StagedWrite { temp, target };
         let mut file = std::fs::File::create_new(&staged.temp)?;
-        file.write_all(text.as_bytes())?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         if let Some(meta) = existing {
             file.set_permissions(meta.permissions())?;

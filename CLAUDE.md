@@ -21,7 +21,7 @@ VRChat upload step is not. For what's built and the roadmap, see [Status](#statu
 | [`docs/README.md`](docs/README.md) | Index of the `docs/` directory. |
 | [`docs/overview.md`](docs/overview.md) | The layered architecture in brief, with external references. |
 | [`docs/reference/humanoid-bones.md`](docs/reference/humanoid-bones.md) | Unity humanoid bones + VRChat rig requirements. |
-| [`docs/reference/sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md) | Every `avatar lint` rule (`VRC001`–`VRC064`) + encodings. |
+| [`docs/reference/sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md) | Every `avatar lint` rule (`VRC001`–`VRC070`) + encodings. |
 | [`docs/reference/unity-asset.md`](docs/reference/unity-asset.md) | `avatar-unity-asset`: the typed AnimatorController (`.controller`) + AnimationClip (`.anim`) readers the controller/clip lint rules consume. |
 | [`docs/reference/armature-repair.md`](docs/reference/armature-repair.md) | What `avatar armature fix` repairs, and the FBX writer. |
 | [`docs/reference/rig-runtime.md`](docs/reference/rig-runtime.md) | Runtime rig layer: skin/bind extraction, posing + bone-matrix palette, two-bone IK, tracker input. |
@@ -30,12 +30,12 @@ VRChat upload step is not. For what's built and the roadmap, see [Status](#statu
 | [`docs/reference/unity-yaml-edit.md`](docs/reference/unity-yaml-edit.md) | `EditableUnityFile` / `avatar asset set`: surgical, round-trip-safe value **and structural** edits to an *existing* Unity asset by span-splicing raw text (fileIDs/refs/key-order/formatting preserved). |
 | [`docs/reference/migrate.md`](docs/reference/migrate.md) | `avatar-migrate` / `avatar migrate sdk3`: SDK2 → SDK3 migration — descriptor/PipelineManager retyped in place, DynamicBone → PhysBone by the SDK's own rules, Cloth → PhysBone skirt, subtree stripping, gesture overrides → FX layer, rig-derived eye look, output project layout, script references, limits. |
 | [`docs/reference/physbone.md`](docs/reference/physbone.md) | `avatar physbone list|set|split|stretch|flare|nudge`: inspect + retune a prefab's `VRCPhysBone`s in place (values, per-chain curves, split chains onto own components, stretch chain offsets for a longer skirt/tail, re-angle chains toward vertical) + the `avatar render --pose <prefab>` / `--stretch` previews. |
-| [`docs/reference/osc-runtime.md`](docs/reference/osc-runtime.md) | `avatar-osc`: VRChat OSC address space, codec, UDP client, OSCQuery avatar-config parsing; the analog-gesture daemon. |
+| [`docs/reference/osc-runtime.md`](docs/reference/osc-runtime.md) | `avatar-osc`: VRChat OSC address space, codec, UDP client, avatar OSC-config parsing, OSCQuery advertisement + discovery (not yet tried against a running VRChat); the analog-gesture daemon. |
 | [`docs/reference/unitypackage.md`](docs/reference/unitypackage.md) | `avatar-unitypackage`: reading the `.unitypackage` format, extracting to a Unity project tree, the avatar-in-world co-import testbed. |
 | [`docs/reference/render.md`](docs/reference/render.md) | `avatar-render` / `avatar render` + `avatar view`: offscreen wgpu preview pipeline, avatar rest-pose render (auto-upright), world-scene render, avatar-dropped-at-spawn-in-world, interactive winit viewer (orbit/zoom/walk) + limits. |
 | [`docs/reference/mcp.md`](docs/reference/mcp.md) | `avatar-mcp` / `avatar mcp serve`: the stdio MCP server exposing the read/diagnose tools to an agent host. |
 | [`docs/reference/testing.md`](docs/reference/testing.md) | The fixture corpus (`fixtures/`) + the `avatar-testkit` golden-snapshot harness: corpus layers, `golden::assert_json`/`redact_roots`, the `UPDATE_GOLDEN` workflow. |
-| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export + `ProjectChecker` lint/stats) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
+| [`site/README.md`](site/README.md) | The GitHub Pages docs site: fragment authoring, `_gen.py`, the wasm avatar-inspector bundle (`crates/web-analyzer`: report + `SceneView` geometry export + `ProjectChecker` lint/stats; Markdown export + before/after comparison in `site/js/report.js`) and the three.js viewer (`site/js/viewer.js`), how CI deploys it. |
 | [`docs/tutorial.md`](docs/tutorial.md) | End-to-end CLI walkthrough (FBX → armature → lint → stats). |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | No-external-contributions policy, then the internal dev reference: build/test/lint, conventions, adding a lint rule or crate. |
 
@@ -110,14 +110,14 @@ Unity or the VRChat SDK upload step (interactive VRChat-account login, effective
 
 ```sh
 cargo build --workspace
-cargo clippy --all-targets --workspace -- -D warnings
+cargo clippy --all-targets --workspace --features avatar-input/osc -- -D warnings
 cargo fmt --all -- --check
-cargo test --workspace
+cargo test --workspace --features avatar-input/osc   # nothing else turns that feature on
 cargo run -p avatar-cli -- <subcommand>
 # The docs site's in-browser analyzer (also built by CI on every Pages deploy):
 cargo build -p avatar-web-analyzer --target wasm32-unknown-unknown   # cheap wasm regression check
 wasm-pack build crates/web-analyzer --target web --release --out-dir ../../site/wasm
-python3 site/_gen.py    # regenerate site pages after editing site/_content/
+python3 site/_gen.py    # regenerate site pages after editing site/_content/ or rebuilding the wasm
 ```
 
 Install commit hooks with `scripts/install-hooks.sh` (uses the [pre-commit](https://pre-commit.com)
@@ -132,7 +132,7 @@ The roadmap of record (what each milestone covers, decisions, risks) is [`PLAN.m
 per-subsystem behaviour is in the [documentation map](#documentation-map) above and the per-crate
 READMEs. What exists today, with its doc:
 
-- **Diagnose / lint** — `avatar lint <project>` (SDK3 rules `VRC001`–`VRC064`, incl. animation-clip
+- **Diagnose / lint** — `avatar lint <project>` (SDK3 rules `VRC001`–`VRC070`, incl. animation-clip
   contents, the viseme↔source-FBX cross-check, and Android/hygiene checks;
   [`sdk3-lint-rules.md`](docs/reference/sdk3-lint-rules.md)); `avatar stats` offline VRChat
   performance ranking ([`performance-stats.md`](docs/reference/performance-stats.md)); `avatar
@@ -140,15 +140,16 @@ READMEs. What exists today, with its doc:
 - **FBX** — read (incl. blendshape channels) + native binary write-back (`avatar_fbx::FbxDocument`);
   `avatar armature check|fix` — canonical humanoid renames applied natively; `avatar fbx reslot` —
   per-polygon material-slot reassignment by region/brightness (a glowing strand → the black slot),
-  or its `--uv-mask` footprint for a texture-side fix — **the writer's output is not yet proven to
-  import in Unity for a full skinned avatar** (see armature-repair.md); `avatar fbx blendshapes` —
+  or its `--uv-mask` footprint for a texture-side fix (written files load in Autodesk's FBX SDK; the
+  Unity editor import is still to be repeated, see armature-repair.md); `avatar fbx blendshapes` —
   per-channel material slots (which material an emote overlay shape renders with);
   topology/scale/orientation flagged **and** emitted as a headless-Blender repair script
   (`--blender-script`, [`armature-repair.md`](docs/reference/armature-repair.md)).
 - **Generate (M4)** — `avatar anim-gen clip|blendtree|controller|params|menu`: Unity-YAML `.anim`,
   a full FX `AnimatorController`, and VRC expression parameters/menu assets, deterministic fileIDs;
   plus the composites **`avatar toggle`** — the full ten-file toggle bundle (clips + two-state FX
-  controller + params + menu + guid-pinning `.meta`s) — and **`avatar anim-gen puppet`** — graft a
+  controller + params + menu + guid-pinning `.meta`s), or with `--controller FX [--parameters P]
+  [--menu M]` the toggle added to the avatar's existing assets (preview unless `--force`) — and **`avatar anim-gen puppet`** — graft a
   radial-puppet dial (gated blend-tree layer + float param + menu control) into an existing
   controller/params/menu by span-splice ([`anim-gen.md`](docs/reference/anim-gen.md)).
 - **Edit** — `avatar asset set` / `avatar_unity_yaml::EditableUnityFile`: surgical, round-trip-safe
@@ -169,13 +170,14 @@ READMEs. What exists today, with its doc:
   chains onto own components, chain stretch for a longer skirt, chain re-angling so a skirt hugs the
   legs; `avatar render --pose <prefab>` draws the FBX in a prefab's pose to preview it)
   ([`physbone.md`](docs/reference/physbone.md)).
-- **OSC runtime (M5)** — `avatar osc send|input|monitor|capture|replay|change|query` + the
+- **OSC runtime (M5)** — `avatar osc send|input|monitor|capture|replay|discover|change|query` + the
   analog-gesture daemon `avatar osc gestures`; `capture` reduces VRChat's parameter stream to a
   gesture/weight cross-tab (also a standalone Windows-cross-compilable `avatar-gesture-capture`
   bin, OSCQuery-advertised); `replay` simulates a `.controller` against a captured log — the
   state timeline the FX actually went through ([`osc-runtime.md`](docs/reference/osc-runtime.md)).
 - **Packaging / preview** — `avatar unitypackage info|list|extract|testbed`
-  ([`unitypackage.md`](docs/reference/unitypackage.md)); `avatar render` / `avatar view` wgpu preview
+  ([`unitypackage.md`](docs/reference/unitypackage.md)); `avatar render` / `avatar view` wgpu preview,
+  incl. `--views` contact sheets, `--turntable` frames, `--blendshape` and `--frame head`
   ([`render.md`](docs/reference/render.md)).
 - **Agent surface** — `--json` across the read/generate commands, `avatar schema`, and `avatar mcp
   serve` (non-writing MCP server incl. `avatar_physbone_list` and text-returning `avatar_gen_*` generation tools,
@@ -192,10 +194,8 @@ READMEs. What exists today, with its doc:
 - **Runtime rig** — `mesh`/`pose`/`input` + `gltf`, the renderer-agnostic VR-spectator foundation
   ([`rig-runtime.md`](docs/reference/rig-runtime.md)).
 
-In flight: the OpenXR on-device input backend for the gesture daemon; OSCQuery **advertisement**
-(mDNS responder + HOST_INFO/tree HTTP) landed in `avatar_osc::oscquery` for the capture tools —
-full *browse/resolve* discovery is still open; running the generated Blender repair script under
-CI. See [`PLAN.md`](PLAN.md).
+In flight: the OpenXR on-device input backend for the gesture daemon; running the
+generated Blender repair script under CI. See [`PLAN.md`](PLAN.md).
 
 ## Gotchas
 
@@ -204,6 +204,8 @@ CI. See [`PLAN.md`](PLAN.md).
   A new rule that reads a file must take the `source`.
 - **`FbxDocument` decodes every array (seconds on a real avatar); `FbxScene` skips them.** Don't load a
   document unless you need geometry or write-back, and don't expect array payloads on a scene.
+- **Every lint rule must be in `avatar_lint::RULES` and in the table in `sdk3-lint-rules.md`**; a test
+  compares them. The site's copy of the table (`site/_content/reference/`) is by hand.
 - **Report paths always use `/`** (`avatar_unity_yaml::relative`), and archive paths containing `:` are
   refused: `PathBuf::push("C:")` *replaces* the path on Windows.
 - **Unity GUIDs in test fixtures must contain letters.** A GUID is 32 hex chars; an all-digit
@@ -213,10 +215,12 @@ CI. See [`PLAN.md`](PLAN.md).
   (see [`rig-runtime.md`](docs/reference/rig-runtime.md)); the avatar renderer deliberately uses raw
   control points, not the per-cluster bind matrices, which ripped/MMD→FBX avatars ship broken
   ([`render.md`](docs/reference/render.md)).
-- **`fbxcel`'s `write_tree` re-emits arrays uncompressed** — a written FBX is larger than the input
-  and re-loads identically here, but a rewritten full skinned avatar imported *invisible* in Unity
-  2022.3 (open problem; [`armature-repair.md`](docs/reference/armature-repair.md)) — don't ship a
-  written FBX to Unity without checking it there.
+- **FBX `Lcl Rotation` XYZ is `Rz·Ry·Rx`** (glam `EulerRot::ZYX`), and Unity negates X on FBX import.
+- **Never write a user's FBX with `fbxcel`'s `write_tree`.** It puts a constant where the footer code
+  belongs, and the FBX SDK (Unity) rejects the file as corrupted, while everything here still reads it.
+  `FbxDocument::to_bytes` patches the original bytes instead
+  ([`armature-repair.md`](docs/reference/armature-repair.md)).
+- **A clip referenced only by GUID needs fileID `7400000`** (`avatar_anim_gen::CLIP_MAIN_FILE_ID`).
 - **SDK3 script references are DLL class hashes, not `11500000`.** Every SDK3 runtime class lives in
   a DLL, so `m_Script` is `{fileID: <MD4 class hash>, guid: <dll guid>, type: 3}` —
   `avatar_unity_yaml::script_file_id(namespace, class)` derives the hash (test-pinned against the

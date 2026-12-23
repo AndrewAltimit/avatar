@@ -16,6 +16,8 @@
 //! - [`controller`] — [`AnimatorController`] → a `--- !u!91` FX `AnimatorController` wrapping a
 //!   blend-tree fragment in one layer ([`fx_blend_tree`]), for callers who want a complete
 //!   standalone `.controller` rather than a fragment to paste into an existing one.
+//! - [`toggle`] — the complete toggle bundle, and [`graft`] — the same toggle (or any layer,
+//!   parameter, menu control) spliced into the assets an avatar already has.
 //!
 //! # fileID strategy
 //!
@@ -33,6 +35,7 @@ pub mod clip;
 pub mod controller;
 pub mod expressions;
 pub mod gesture;
+pub mod graft;
 pub mod toggle;
 pub mod yaml_emit;
 
@@ -46,6 +49,10 @@ pub use expressions::{
     ScriptRef, VRC_EXPRESSION_PARAMETERS_SCRIPT, VRC_EXPRESSIONS_MENU_SCRIPT, VRCSDK3A_DLL_GUID,
 };
 pub use gesture::{GESTURE_NAMES, GestureHand, GestureLayer, fx_gestures};
+pub use graft::{
+    CLIP_MAIN_FILE_ID, ToggleGraft, ToggleHost, graft_expression_parameter, graft_layer,
+    graft_menu_control, graft_toggle,
+};
 pub use toggle::{
     GeneratedFile, ToggleBundle, ToggleSpec, ToggleTarget, generate_toggle, validate_bundle_name,
 };

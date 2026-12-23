@@ -4,21 +4,42 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::Args;
+use avatar_lint::RuleControl;
+use clap::{Args, ValueEnum};
 
 use crate::cmd::emit_report;
+
+mod sarif;
+
+#[derive(ValueEnum, Debug, Clone, Copy, PartialEq)]
+enum Format {
+    Text,
+    Json,
+    /// SARIF 2.1.0, for GitHub code scanning and similar.
+    Sarif,
+}
 
 #[derive(Args, Debug)]
 pub struct LintArgs {
     /// Path to a Unity project (or any path inside one), or a `.unitypackage`.
     path: PathBuf,
-    /// Emit a machine-readable JSON report instead of human-readable text.
-    #[arg(long)]
+    /// Emit a machine-readable JSON report instead of human-readable text (short for
+    /// `--format json`).
+    #[arg(long, conflicts_with = "format")]
     json: bool,
+    /// How to write the report.
+    #[arg(long, value_enum, default_value_t = Format::Text)]
+    format: Format,
     /// Exit non-zero if any warnings are found, not just errors (useful for gating CI).
     #[arg(long)]
     deny_warnings: bool,
-    /// Write the report to this file instead of stdout (honors `--json`).
+    /// Drop a rule's findings, everywhere or under one project-relative file or folder. Repeatable.
+    #[arg(long, value_name = "CODE[=PATH]")]
+    allow: Vec<String>,
+    /// Report a rule's findings as errors, whatever their usual severity. Repeatable.
+    #[arg(long, value_name = "CODE", value_delimiter = ',')]
+    deny: Vec<String>,
+    /// Write the report to this file instead of stdout (honors `--format`).
     #[arg(short, long)]
     output: Option<PathBuf>,
 }
@@ -26,12 +47,16 @@ pub struct LintArgs {
 /// Lint a project. Returns a failure exit code when the report has errors (or warnings, with
 /// `--deny-warnings`) so the command can gate CI.
 pub fn lint(args: &LintArgs) -> Result<ExitCode> {
-    let report = crate::project_input::lint(&args.path)?;
+    // First, so that a mistyped code fails before a long run.
+    let control = RuleControl::new(&args.allow, &args.deny)?;
+    let mut report = crate::project_input::lint(&args.path)?;
+    let allowed = control.apply(&mut report);
 
-    let text = if args.json {
-        serde_json::to_string_pretty(&report)?
-    } else {
-        format_lint_report(&report)
+    let format = if args.json { Format::Json } else { args.format };
+    let text = match format {
+        Format::Text => format_lint_report(&report, allowed),
+        Format::Json => serde_json::to_string_pretty(&report)?,
+        Format::Sarif => serde_json::to_string_pretty(&sarif::render(&report, &args.path)?)?,
     };
     emit_report(args.output.as_deref(), &text)?;
 
@@ -39,8 +64,8 @@ pub fn lint(args: &LintArgs) -> Result<ExitCode> {
 }
 
 /// Render a lint report to a human-readable string (the body of `avatar lint`), including each
-/// diagnostic's optional indented `hint:` line.
-fn format_lint_report(report: &avatar_lint::LintReport) -> String {
+/// diagnostic's optional indented `hint:` line. `allowed` findings were dropped by `--allow`.
+fn format_lint_report(report: &avatar_lint::LintReport, allowed: usize) -> String {
     use std::fmt::Write;
 
     let mut out = String::new();
@@ -91,6 +116,9 @@ fn format_lint_report(report: &avatar_lint::LintReport) -> String {
         report.error_count(),
         report.warn_count()
     );
+    if allowed > 0 {
+        let _ = write!(out, " ({allowed} finding(s) allowed)");
+    }
 
     out
 }

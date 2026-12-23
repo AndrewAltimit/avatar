@@ -35,7 +35,7 @@ and ignored; `subscriptions/listen` is not implemented. Details:
 [`docs/reference/mcp.md`](../../docs/reference/mcp.md).
 
 **Two error layers, deliberately:** a *protocol* error (malformed JSON → `-32700`, unknown method →
-`-32601`, unknown tool → `-32602`) returns a JSON-RPC `error`. A *tool* failure (handler `Err`, or
+`-32601`, unknown tool → `-32602`) returns a JSON-RPC `error`. A *tool* failure (handler `Err` or panic, or
 arguments that do not match the schema) returns a **successful** `tools/call` result with `isError: true` and the error text as content —
 because that text is for the model to read and recover from, not for the transport to reject. This is
 where a handler's actionable context (which path was wrong, what was expected) reaches the agent.

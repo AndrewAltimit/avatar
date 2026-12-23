@@ -55,7 +55,7 @@ impl TrackerSource for OscSource {
         loop {
             match self.socket.recv_from(&mut self.buf) {
                 Ok((n, _)) => {
-                    if let Ok((_, packet)) = rosc::decoder::decode_udp(&self.buf[..n]) {
+                    if let Some(packet) = decode(&self.buf[..n]) {
                         apply_packet(&mut self.state, &packet);
                     }
                 }
@@ -65,6 +65,37 @@ impl TrackerSource for OscSource {
         }
         self.state.clone()
     }
+}
+
+/// Most bundles, and deepest nested array, accepted in one datagram.
+const MAX_NESTING: usize = 64;
+
+/// Decode one datagram; `None` if it is malformed.
+fn decode(datagram: &[u8]) -> Option<OscPacket> {
+    // rosc handles nested bundles and arrays recursively without a limit, and a datagram has room for
+    // enough of them to overflow the stack. The count of bundle tags bounds the depth of bundles.
+    let tags = datagram.windows(7).filter(|w| w == b"#bundle");
+    if tags.count() > MAX_NESTING || array_depth(datagram) > MAX_NESTING {
+        return None;
+    }
+    let (_, packet) = rosc::decoder::decode_udp(datagram).ok()?;
+    Some(packet)
+}
+
+/// The deepest `[` nesting in any run of bytes without a NUL. Type tags are such a run, so no array
+/// in the datagram is nested deeper than this.
+fn array_depth(datagram: &[u8]) -> usize {
+    let (mut depth, mut deepest) = (0usize, 0);
+    for byte in datagram {
+        match byte {
+            b'[' => depth += 1,
+            b']' => depth = depth.saturating_sub(1),
+            0 => depth = 0,
+            _ => {}
+        }
+        deepest = deepest.max(depth);
+    }
+    deepest
 }
 
 /// Fold an OSC packet (message or bundle) into the tracking state.
@@ -128,9 +159,21 @@ fn read_pose(args: &[OscType]) -> Option<Pose6dof> {
     if f.len() < 7 {
         return None;
     }
+    let position = Vec3::new(f[0], f[1], f[2]);
+    let orientation = Quat::from_xyzw(f[3], f[4], f[5], f[6]);
+    let length = orientation.length();
+    // One NaN here would spread through the IK into the whole pose.
+    if !position.is_finite() || !length.is_finite() {
+        return None;
+    }
     Some(Pose6dof {
-        position: Vec3::new(f[0], f[1], f[2]),
-        orientation: Quat::from_xyzw(f[3], f[4], f[5], f[6]).normalize(),
+        position,
+        // An untracked device sends an all-zero rotation.
+        orientation: if length > 1e-6 {
+            orientation / length
+        } else {
+            Quat::IDENTITY
+        },
     })
 }
 
@@ -161,6 +204,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deeply_nested_arrays_are_refused() {
+        let datagram = |depth: usize| {
+            let mut d = b"/a\0\0,".to_vec();
+            d.extend(vec![b'['; depth]);
+            d.extend(vec![b']'; depth]);
+            d.push(0);
+            d.resize(d.len().next_multiple_of(4), 0);
+            d
+        };
+        assert!(decode(&datagram(3)).is_some());
+        assert!(decode(&datagram(20_000)).is_none());
+    }
+
+    /// One datagram can nest thousands of bundles, and the decoder recurses into each.
+    #[test]
+    fn deeply_nested_bundles_do_not_overflow_the_stack() {
+        let mut packet = b"/tracking/hmd\0\0\0,\0\0\0".to_vec();
+        assert!(decode(&packet).is_some());
+        while packet.len() < 60_000 {
+            let len = (packet.len() as u32).to_be_bytes();
+            packet = [&b"#bundle\0\0\0\0\0\0\0\0\0"[..], &len, &packet].concat();
+        }
+        assert!(decode(&packet).is_none());
+    }
+
+    #[test]
     fn decodes_hmd_pose() {
         let mut state = TrackerState::default();
         let args = vec![
@@ -175,6 +244,22 @@ mod tests {
         apply_message(&mut state, "/tracking/hmd", &args);
         assert_eq!(state.hmd.position, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(state.hmd.orientation, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn an_untracked_or_broken_pose_never_becomes_nan() {
+        let mut state = TrackerState::default();
+        let zeros = vec![OscType::Float(0.0); 7];
+        apply_message(&mut state, "/tracking/hmd", &zeros);
+        assert_eq!(state.hmd.orientation, Quat::IDENTITY);
+        for bad in [f32::NAN, f32::INFINITY] {
+            for i in [0, 4] {
+                let mut args = zeros.clone();
+                args[i] = OscType::Float(bad);
+                apply_message(&mut state, "/tracking/hmd", &args);
+            }
+        }
+        assert_eq!(state.hmd, Pose6dof::default());
     }
 
     #[test]

@@ -14,7 +14,7 @@ Documentation for the [avatar](../README.md) monorepo. Start with the root
 - [`reference/humanoid-bones.md`](reference/humanoid-bones.md) — Unity humanoid bones and VRChat rig
   requirements; the table `avatar-armature` infers and validates against.
 - [`reference/sdk3-lint-rules.md`](reference/sdk3-lint-rules.md) — every `avatar lint` rule
-  (`VRC001`–`VRC064`), how assets are identified, and the valueType/budget encodings.
+  (`VRC001`–`VRC070`), how assets are identified, and the valueType/budget encodings.
 - [`reference/unity-asset.md`](reference/unity-asset.md) — `avatar-unity-asset`: typed
   AnimatorController (`.controller`) + AnimationClip (`.anim`) reading — parameters, states, Write
   Defaults, blend trees, curve bindings — the readers the controller/clip lint rules consume.

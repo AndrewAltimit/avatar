@@ -9,11 +9,13 @@
 //! inverse-bind — so the rest-pose-reproduction invariant holds the same as for FBX.
 
 use std::collections::HashMap;
+use std::path::Path;
 
 use anyhow::{Context, Result};
 use avatar_armature::{Bone, Skeleton, humanoid};
-use avatar_mesh::{IDENTITY_16, RawMesh, SkinCluster, SkinData};
-use glam::Mat4;
+use avatar_mesh::{IDENTITY_16, MeshMaterial, RawMesh, SkinCluster, SkinData, TextureRef};
+use glam::{Mat3, Mat4, Vec3};
+use gltf::mesh::Mode;
 
 /// A loaded glTF document (buffers resolved).
 pub struct GltfDocument {
@@ -38,15 +40,30 @@ impl GltfDocument {
     /// # anyhow::Ok(())
     /// ```
     pub fn from_slice(bytes: &[u8]) -> Result<Self> {
-        let (doc, buffers, _images) =
-            gltf::import_slice(bytes).context("parsing glTF from bytes")?;
-        Ok(GltfDocument { doc, buffers })
+        Self::load(bytes, None)
     }
 
-    /// Load a `.gltf`/`.glb` file (resolving any sidecar `.bin` buffers/images).
-    pub fn import<P: AsRef<std::path::Path>>(path: P) -> Result<Self> {
-        let (doc, buffers, _images) = gltf::import(path).context("importing glTF file")?;
-        Ok(GltfDocument { doc, buffers })
+    /// Load a `.gltf`/`.glb` file (resolving any sidecar `.bin` buffers).
+    pub fn import<P: AsRef<Path>>(path: P) -> Result<Self> {
+        let path = path.as_ref();
+        let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::load(&bytes, path.parent())
+    }
+
+    /// Images are left alone, so one that is missing or in another format costs only itself.
+    fn load(bytes: &[u8], base: Option<&Path>) -> Result<Self> {
+        let (document, buffers) = contained(|| {
+            let gltf::Gltf { document, blob } =
+                gltf::Gltf::from_slice(bytes).context("parsing glTF")?;
+            let buffers = gltf::import_buffers(&document, base, blob)
+                .context("reading the glTF's buffers")?;
+            anyhow::Ok((document, buffers))
+        })
+        .context("the glTF is damaged")??;
+        Ok(GltfDocument {
+            doc: document,
+            buffers,
+        })
     }
 
     /// Every mesh primitive as a [`RawMesh`], with skin attached when the owning node is skinned.
@@ -56,12 +73,52 @@ impl GltfDocument {
             let Some(mesh) = node.mesh() else { continue };
             let skin = node.skin();
             for prim in mesh.primitives() {
-                if let Some(m) = self.primitive_to_mesh(node.index() as i64, &prim, skin.as_ref()) {
+                let read = || self.primitive_to_mesh(node.index() as i64, &prim, skin.as_ref());
+                if let Some(m) = contained(read).flatten() {
                     out.push(m);
                 }
             }
         }
         out
+    }
+
+    /// [`meshes`](Self::meshes) moved to where the file's scene shows them: a static mesh by its
+    /// node's transform, a skinned one by its joints as they stand in the file (glTF ignores the
+    /// node of a skinned mesh). Only positions and normals change; the skin still describes the
+    /// original bind.
+    pub fn scene_meshes(&self) -> Vec<RawMesh> {
+        let world = self.node_worlds();
+        let node_world = |id: i64| world.get(id as usize).copied().unwrap_or_default();
+        let mut meshes = self.meshes();
+        for m in &mut meshes {
+            let mut blended = vec![Mat4::ZERO; m.positions.len()];
+            for c in m.skin.iter().flat_map(|s| &s.clusters) {
+                let bind = Mat4::from_cols_array(&c.transform_link.map(|x| x as f32));
+                let joint = node_world(c.bone_id) * bind.inverse();
+                for (&v, &w) in c.indexes.iter().zip(&c.weights) {
+                    if let Some(sum) = blended.get_mut(v as usize) {
+                        *sum += joint * w;
+                    }
+                }
+            }
+            let node = node_world(m.model_id);
+            for (v, blended) in blended.iter().enumerate() {
+                // The weights' sum; they need not add up to 1.
+                let sum = blended.w_axis.w;
+                let place = if sum > 0.0 {
+                    *blended * (1.0 / sum)
+                } else {
+                    node
+                };
+                let p = place.transform_point3(Vec3::from(m.positions[v]));
+                m.positions[v] = p.into();
+                if let Some(n) = m.normals.as_mut().and_then(|n| n.get_mut(v)) {
+                    let turned = Mat3::from_mat4(place).inverse().transpose() * Vec3::from(*n);
+                    *n = turned.normalize_or_zero().into();
+                }
+            }
+        }
+        meshes
     }
 
     /// Build a [`Skeleton`] from the first skin's joints (node hierarchy → bone parents, names
@@ -101,6 +158,12 @@ impl GltfDocument {
         skin: Option<&gltf::Skin>,
     ) -> Option<RawMesh> {
         let reader = prim.reader(|b| self.buffers.get(b.index()).map(|d| d.0.as_slice()));
+        if matches!(
+            prim.mode(),
+            Mode::Points | Mode::Lines | Mode::LineLoop | Mode::LineStrip
+        ) {
+            return None;
+        }
         let positions: Vec<[f32; 3]> = reader.read_positions()?.collect();
         let vcount = positions.len();
         // The whole interchange model — indices and the control-point map — is `u32`, so a
@@ -113,10 +176,23 @@ impl GltfDocument {
             Some(r) => r.into_u32().collect(),
             None => (0..vcount as u32).collect(),
         };
+        let indices = triangle_list(prim.mode(), indices, vcount as u32);
+        let base_color = prim.material().pbr_metallic_roughness();
+        let texture = base_color.base_color_texture();
+        let uv_set = texture.as_ref().map_or(0, |t| t.tex_coord());
         let normals = reader.read_normals().map(|r| r.collect::<Vec<[f32; 3]>>());
         let uvs = reader
-            .read_tex_coords(0)
-            .map(|r| r.into_f32().collect::<Vec<[f32; 2]>>());
+            .read_tex_coords(uv_set)
+            // glTF counts V from the top of the image, `RawMesh` (like FBX) from the bottom.
+            .map(|r| r.into_f32().map(|[u, v]| [u, 1.0 - v]).collect::<Vec<_>>());
+        let materials = match prim.material().index() {
+            Some(_) => vec![MeshMaterial {
+                name: prim.material().name().unwrap_or_default().to_string(),
+                diffuse_color: Some(base_color.base_color_factor()),
+                texture: texture.and_then(|t| self.texture_ref(&t.texture())),
+            }],
+            None => Vec::new(),
+        };
 
         // glTF vertices are already control points: identity mapping.
         let control_point_of_vertex: Vec<u32> = (0..vcount as u32).collect();
@@ -138,10 +214,34 @@ impl GltfDocument {
             indices,
             control_point_of_vertex,
             skin: skin_data,
-            // glTF material/texture import is not wired into the preview yet.
-            materials: Vec::new(),
+            materials,
             material_of_triangle: Vec::new(),
             polygon_of_triangle: Vec::new(),
+        })
+    }
+
+    /// Where a texture's image is: embedded bytes, or a path relative to the file.
+    fn texture_ref(&self, texture: &gltf::Texture) -> Option<TextureRef> {
+        let embedded = match texture.source().source() {
+            gltf::image::Source::View { view, .. } => {
+                let end = view.offset().checked_add(view.length())?;
+                let buffer = self.buffers.get(view.buffer().index())?;
+                buffer.0.get(view.offset()..end)?.to_vec()
+            }
+            gltf::image::Source::Uri { uri, .. } if uri.starts_with("data:") => {
+                let source = gltf::buffer::Source::Uri(uri);
+                gltf::buffer::Data::from_source(source, None).ok()?.0
+            }
+            gltf::image::Source::Uri { uri, .. } => {
+                return Some(TextureRef {
+                    relative: Some(uri.replace("%20", " ")),
+                    ..Default::default()
+                });
+            }
+        };
+        Some(TextureRef {
+            embedded: Some(embedded),
+            ..Default::default()
         })
     }
 
@@ -191,6 +291,29 @@ impl GltfDocument {
         SkinData { clusters }
     }
 
+    /// World matrix of every node, by node index.
+    fn node_worlds(&self) -> Vec<Mat4> {
+        let parent_of = self.child_to_parent();
+        let local: Vec<Mat4> = self
+            .doc
+            .nodes()
+            .map(|n| Mat4::from_cols_array_2d(&n.transform().matrix()))
+            .collect();
+        (0..local.len())
+            .map(|node| {
+                let mut world = local[node];
+                let mut cur = parent_of.get(&node);
+                // At most every other node is an ancestor, unless a malformed file has a cycle.
+                for _ in 0..local.len() {
+                    let Some(&p) = cur else { break };
+                    world = local[p] * world;
+                    cur = parent_of.get(&p);
+                }
+                world
+            })
+            .collect()
+    }
+
     /// child node index -> parent node index, over the whole document.
     fn child_to_parent(&self) -> HashMap<usize, usize> {
         let mut map = HashMap::new();
@@ -201,6 +324,34 @@ impl GltfDocument {
         }
         map
     }
+}
+
+/// `None` if `read` panics: the `gltf` crate indexes and asserts its way through what a damaged file
+/// says, its own validation included.
+fn contained<T>(read: impl FnOnce() -> T) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok()
+}
+
+/// `indices` drawn in `mode` as separate triangles, without those that point past the vertices.
+fn triangle_list(mode: Mode, indices: Vec<u32>, vertices: u32) -> Vec<u32> {
+    let triangles: Vec<[u32; 3]> = match mode {
+        Mode::TriangleStrip => indices
+            .windows(3)
+            .enumerate()
+            // Every other triangle of a strip is wound the other way.
+            .map(|(i, t)| [t[0], t[1 + i % 2], t[2 - i % 2]])
+            .collect(),
+        Mode::TriangleFan => match indices.split_first() {
+            Some((&hub, rim)) => rim.windows(2).map(|t| [hub, t[0], t[1]]).collect(),
+            None => Vec::new(),
+        },
+        _ => indices.as_chunks::<3>().0.to_vec(),
+    };
+    triangles
+        .into_iter()
+        .filter(|t| t.iter().all(|&i| i < vertices))
+        .flatten()
+        .collect()
 }
 
 /// Walk up `parent_of` from `start` to the first ancestor that is itself a joint.
@@ -227,7 +378,6 @@ fn nearest_joint_ancestor(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::Vec3;
 
     /// Wrap a JSON string + binary buffer into a GLB blob (no base64, no committed file).
     fn glb(json: &str, bin: &[u8]) -> Vec<u8> {
@@ -316,7 +466,8 @@ mod tests {
             {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,0.0,0.0],"max":[1.0,1.0,0.0]},
             {"bufferView":2,"componentType":5123,"count":3,"type":"VEC4"},
             {"bufferView":3,"componentType":5126,"count":3,"type":"VEC4"},
-            {"bufferView":4,"componentType":5126,"count":2,"type":"MAT4"}
+            {"bufferView":4,"componentType":5126,"count":2,"type":"MAT4"},
+            {"bufferView":3,"componentType":5126,"count":3,"type":"VEC2"}
           ]
         }"#;
         glb(json, &bin)
@@ -339,6 +490,95 @@ mod tests {
         assert_eq!(skel.bones.len(), 2);
         assert_eq!(skel.bones[0].parent, None);
         assert_eq!(skel.bones[1].parent, Some(0), "joint1 is a child of joint0");
+    }
+
+    /// `simple_skinned_glb` with one JSON fragment replaced by another.
+    fn edited(from: &str, to: &str) -> GltfDocument {
+        let bytes = simple_skinned_glb();
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let json = std::str::from_utf8(&bytes[20..20 + json_len]).unwrap();
+        assert!(json.contains(from));
+        let bin = &bytes[20 + json_len + 8..];
+        GltfDocument::from_slice(&glb(&json.replacen(from, to, 1), bin)).unwrap()
+    }
+
+    #[test]
+    fn scene_meshes_follow_joints_or_the_node() {
+        // The mesh node's own transform does not count for a skinned mesh; the joints' does.
+        let doc = edited(
+            r#"{"translation":[0,1,0]},
+            {"mesh":0,"skin":0}"#,
+            r#"{"translation":[0,3,0]},
+            {"mesh":0,"skin":0,"translation":[9,9,9]}"#,
+        );
+        let posed = &doc.scene_meshes()[0];
+        assert_eq!(posed.positions[0], [0.0, 0.0, 0.0]);
+        assert_eq!(posed.positions[1], [0.0, 3.0, 0.0], "joint1 is 2 up");
+
+        let doc = edited(
+            r#"{"mesh":0,"skin":0}"#,
+            r#"{"mesh":0,"translation":[9,0,0],"scale":[2,2,2]}"#,
+        );
+        assert_eq!(doc.scene_meshes()[0].positions[2], [11.0, 0.0, 0.0]);
+        assert_eq!(doc.meshes()[0].positions[2], [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn strips_and_fans_become_triangles_and_lines_are_skipped() {
+        let quad = || vec![0, 1, 2, 3];
+        let strip = triangle_list(Mode::TriangleStrip, quad(), 4);
+        assert_eq!(strip, [0, 1, 2, 1, 3, 2]);
+        let fan = triangle_list(Mode::TriangleFan, quad(), 4);
+        assert_eq!(fan, [0, 1, 2, 0, 2, 3]);
+        assert_eq!(triangle_list(Mode::TriangleFan, quad(), 3), [0, 1, 2]);
+        assert!(edited(r#""mode":4"#, r#""mode":1"#).meshes().is_empty());
+    }
+
+    #[test]
+    fn reads_the_base_color_and_survives_a_missing_image() {
+        let doc = edited(
+            r#""indices":0,"mode":4}]}],"#,
+            r#""indices":0,"material":0}]}],
+          "materials":[{"name":"Skin","pbrMetallicRoughness":
+            {"baseColorFactor":[1,0.5,0,1],"baseColorTexture":{"index":0}}}],
+          "textures":[{"source":0}],
+          "images":[{"uri":"no%20such.png"}],"#,
+        );
+        let material = &doc.meshes()[0].materials[0];
+        assert_eq!(material.name, "Skin");
+        assert_eq!(material.diffuse_color, Some([1.0, 0.5, 0.0, 1.0]));
+        let texture = material.texture.as_ref().unwrap();
+        assert_eq!(texture.relative.as_deref(), Some("no such.png"));
+    }
+
+    #[test]
+    fn damaged_files_do_not_panic() {
+        // Every byte of the JSON's digits and of the data, one at a time.
+        let good = simple_skinned_glb();
+        for at in 20..good.len() {
+            for with in [b'0', b'9', 0xff] {
+                let json = good[at].is_ascii_digit();
+                if !json && with != 0xff {
+                    continue;
+                }
+                let mut bad = good.clone();
+                bad[at] = with;
+                if let Ok(doc) = GltfDocument::from_slice(&bad) {
+                    doc.scene_meshes();
+                    doc.skeleton();
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn uvs_count_from_the_bottom() {
+        // The weights (1 0 0 0) read two floats at a time: (1, 0), (0, 0), (1, 0).
+        let doc = edited(r#""WEIGHTS_0":3}"#, r#""TEXCOORD_0":5}"#);
+        assert_eq!(
+            doc.meshes()[0].uvs,
+            Some(vec![[1.0, 1.0], [0.0, 1.0], [1.0, 1.0]])
+        );
     }
 
     #[test]

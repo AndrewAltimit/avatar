@@ -127,7 +127,6 @@ fn control_point_count(geometry: &NodeHandle) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::FbxDocument;
     use fbxcel::tree_v7400;
 
     /// A 4-point quad with one channel per malformed/ordinary shape layout.
@@ -200,8 +199,7 @@ mod tests {
                 C: ["OO", 56i64, 45i64] {},
             },
         };
-        let version = fbxcel::low::FbxVersion::V7_4;
-        FbxDocument { version, tree }.morph_targets()
+        extract_morph_targets(&tree, &FbxScene::from_tree_ref(&tree, 7400))
     }
 
     fn target(name: &str) -> MorphTarget {

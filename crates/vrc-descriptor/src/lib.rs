@@ -18,7 +18,7 @@ use serde::Serialize;
 mod avatars;
 pub mod dynamics;
 
-pub use avatars::{AvatarScope, avatars_in};
+pub use avatars::{AvatarScope, avatars_in, editor_only_documents};
 
 /// Total sync memory available to an avatar's synced expression parameters, in bits.
 pub const SYNC_BUDGET_BITS: u32 = 256;
@@ -27,6 +27,8 @@ pub const SYNC_BUDGET_BITS: u32 = 256;
 pub const MAX_PARAMETERS: usize = 8192;
 /// The menu control `type` that opens a sub-menu (the SDK's `ControlType.SubMenu`).
 pub const CONTROL_TYPE_SUB_MENU: i64 = 103;
+/// The puppet controls (two-axis, four-axis, radial), whose `subParameters` take a range of values.
+pub const CONTROL_TYPES_PUPPET: [i64; 3] = [201, 202, 203];
 /// Maximum number of controls in a single expression menu.
 pub const MAX_MENU_CONTROLS: usize = 8;
 

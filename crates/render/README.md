@@ -31,10 +31,15 @@ arrive here already posed.
   decoded RGBA8, decoding lives in the cli), and a mesh opts in by setting `RenderMesh.texture =
   Some(i)` plus per-vertex `uvs`. An **untextured** mesh (`texture: None`, empty `uvs`) is drawn with
   just its `color` tint — internally bound to a 1×1 white texel so one shader path serves both; the
-  textured path is `texture × tint` with a 0.5 alpha cutout (foliage/hair cards).
-- `Camera::frame_bounds(min, max, aspect, yaw, pitch)` — orbit-frame an AABB to a 3/4 view.
+  textured path is `texture × tint` with an antialiased 0.5 alpha cutout (foliage/hair cards) and
+  mipmapped, anisotropic sampling.
+- `Camera::frame_bounds(min, max, aspect, yaw, pitch)` — orbit-frame an AABB as tightly as the
+  aspect allows; `Camera::frame_orbit` for several yaws at one distance.
 - `Scene::world_bounds()` — AABB over all placed meshes.
-- `render_to_rgba(&scene, w, h) -> Result<Vec<u8>>` — returns `Err` if no GPU adapter is available.
+- `render_to_rgba(&scene, w, h) -> Result<Vec<u8>>` — returns `Err` if no GPU adapter is available;
+  `render_views(&scene, &cameras, w, h)` draws several cameras over one upload;
+  `render_each` hands over each picture as it is drawn, for series too long to hold in memory.
+- `contact_sheet(&images, w, h, background)` — tile equally sized pictures into one.
 - `save_png(path, w, h, &rgba)`, `compute_normals(positions, indices)`.
 
 ```rust
@@ -54,8 +59,8 @@ avatar_render::save_png("out.png".as_ref(), 960, 720, &rgba)?;
 ## Pipeline notes
 
 - Each mesh's world `transform` is baked into vertex positions/normals on the CPU; all meshes merge
-  into one vertex/index buffer drawn in a single call, with per-mesh colour as a vertex attribute.
-- 4× MSAA, a depth buffer, two-sided directional + ambient lighting (imported meshes have
+  into one vertex/index buffer drawn in one call per texture, with per-mesh colour as a vertex attribute.
+- 4× MSAA, a depth buffer, two-sided key + camera fill + ambient lighting (imported meshes have
   inconsistent winding, so faces are lit from both sides), right-handed `0..1`-depth camera.
 - The offscreen path creates its own device per call — a one-shot preview, not a render loop.
 
@@ -73,6 +78,6 @@ scene (e.g. an avatar dropped at a world's spawn point).
 
 ## Status
 
-Built and green. Headless smoke test (`tests/smoke.rs`) renders a cube and checks coverage +
-shading variation; it skips cleanly when no GPU adapter is present. Behaviour:
+Built and green. Headless smoke tests (`tests/smoke.rs`) check coverage, shading, two-sided
+lighting, texture filtering, cutout edges and large sizes; they skip cleanly when no GPU adapter is present. Behaviour:
 [`docs/reference/render.md`](../../docs/reference/render.md).

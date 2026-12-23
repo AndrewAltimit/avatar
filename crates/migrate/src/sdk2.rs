@@ -5,7 +5,9 @@
 //! and the fields are what stayed stable.
 
 use anyhow::{Context, Result};
-use avatar_unity_yaml::{Yaml, field_f64, field_i64, field_str};
+use avatar_unity_yaml::{
+    EditableUnityFile, Yaml, field_f64, field_i64, field_str, field_text, parse_path, scalar_text,
+};
 
 use crate::math::{Quat, Vec3};
 use crate::scene::{ANIMATOR, CAMERA, CAPSULE_COLLIDER, CLOTH, MONO_BEHAVIOUR, Scene, quat, vec3};
@@ -107,6 +109,27 @@ pub struct Sdk2Avatar {
     pub cameras: Vec<i64>,
 }
 
+impl Sdk2Descriptor {
+    /// Take the blendshape names from the prefab's own text. As YAML values, a shape called `01` or
+    /// `0x10` is a number and has lost its spelling.
+    pub fn read_exact_names(&mut self, prefab: &str) -> Result<()> {
+        let file = EditableUnityFile::parse(prefab)?;
+        let Some(doc) = file.doc_by_file_id(self.file_id) else {
+            return Ok(());
+        };
+        let text = |path: &str| file.get(doc, &parse_path(path)).ok()?.scalar();
+        for (i, name) in self.viseme_blendshapes.iter_mut().enumerate() {
+            if let Some(exact) = text(&format!("VisemeBlendShapes/{i}")) {
+                *name = exact;
+            }
+        }
+        if let Some(exact) = text("MouthOpenBlendShapeName") {
+            self.mouth_open_blendshape = exact;
+        }
+        Ok(())
+    }
+}
+
 impl Sdk2Avatar {
     /// Read the SDK2 avatar out of a parsed prefab graph.
     pub fn read(scene: &Scene) -> Result<Self> {
@@ -150,13 +173,12 @@ impl Sdk2Avatar {
                         .as_vec()
                         .map(|v| {
                             v.iter()
-                                .map(|s| s.as_str().unwrap_or("").to_string())
+                                .map(|s| scalar_text(s).unwrap_or_default())
                                 .collect()
                         })
                         .unwrap_or_default(),
-                    mouth_open_blendshape: field_str(b, "MouthOpenBlendShapeName")
-                        .unwrap_or("")
-                        .to_string(),
+                    mouth_open_blendshape: field_text(b, "MouthOpenBlendShapeName")
+                        .unwrap_or_default(),
                     portrait_camera_position_offset: vec3(&b["portraitCameraPositionOffset"]),
                     portrait_camera_rotation_offset: quat(&b["portraitCameraRotationOffset"]),
                     custom_standing_anims: asset_ref(&b["CustomStandingAnims"]),
@@ -309,5 +331,28 @@ pub fn classify(b: &Yaml, class_id: u32) -> &'static str {
         CAMERA => "Camera",
         ANIMATOR => "Animator",
         _ => "other",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blendshape_names_that_look_like_numbers_keep_their_spelling() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/projects/Sdk2Project/Assets/Avatar.prefab"
+        );
+        let text = std::fs::read_to_string(path)
+            .unwrap()
+            .replace("- vrc.v_sil", "- 01")
+            .replace("- vrc.v_pp", "- 0x10")
+            .replace("Facial_Blends.Jaw_Down", "007");
+        let scene = Scene::from_file(&avatar_unity_yaml::UnityFile::parse(&text).unwrap()).unwrap();
+        let mut descriptor = Sdk2Avatar::read(&scene).unwrap().descriptor.unwrap();
+        descriptor.read_exact_names(&text).unwrap();
+        assert_eq!(descriptor.viseme_blendshapes, ["01", "0x10", "vrc.v_aa"]);
+        assert_eq!(descriptor.mouth_open_blendshape, "007");
     }
 }

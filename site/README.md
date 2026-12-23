@@ -20,6 +20,7 @@ loading is blocked under `file://`, an http server):
 
 ```sh
 wasm-pack build crates/web-analyzer --target web --release --out-dir ../../site/wasm
+python3 site/_gen.py             # again: the asset hash covers the bundle
 python3 -m http.server -d site   # then open http://localhost:8000/analyzer.html
 ```
 
@@ -27,12 +28,13 @@ python3 -m http.server -d site   # then open http://localhost:8000/analyzer.html
 
 | Path | What it is |
 |------|------------|
-| `_gen.py` | The generator: fragment → page, search index, self-maintaining `.gitignore`. Also auto-links bare `<code>x.md</code>` refs to GitHub and wraps every bare `<table>` in a `.table-wrap` scroll container, and gives lint-rule rows an id (`sdk3-lint-rules.html#vrc036`). |
+| `_gen.py` | The generator: fragment → page, search index, self-maintaining `.gitignore`. Also auto-links bare `<code>x.md</code>` refs to GitHub and wraps every bare `<table>` in a `.table-wrap` scroll container, and gives lint-rule rows an id (`sdk3-lint-rules.html#vrc036`) and a search entry. Stamps local assets with `?v=<hash of js, css and wasm>`, so run it after `wasm-pack`. |
 | `_content/*.html` | Per-page `<main>` body fragments (the only thing you edit). |
 | `js/layout.js` | The single source of truth for nav order (incl. the `accent` "Try it" tag on the inspector item); injects the chrome and the light/dark theme toggle (`data-theme` on `<html>`, persisted as `theme` in localStorage; follows `prefers-color-scheme` when unset). |
 | `js/main.js` | Scroll-spy, copy buttons, the search overlay, generic `.tabs` wiring (`[data-tabs]`), and the architecture stack diagram's hover highlighting. |
 | `js/analyzer.js` | The inspector page: drag-and-drop FBX → the wasm report, rendered as tabs; owns the `TextureLibrary` (image files / folders dropped alongside the `.fbx`, matched to materials by the avatar `.prefab`'s per-renderer-slot material guid, then a Unity `.mat` named after the material → `_MainTex` guid → `.meta` guid, then by basename, then by stem) and hands it to the viewer. |
-| `js/project.js` / `js/project-worker.js` | The Project checker page: picks the relevant files out of a dropped `.unitypackage` / project folder; the worker reads them and runs the wasm lint + stats off the main thread. |
+| `js/project.js` / `js/project-worker.js` | The Project checker page: picks the relevant files out of a dropped `.unitypackage` / project folder; the worker reads them and runs the wasm lint + stats off the main thread. Re-checking a project of the same name, or picking a saved report JSON, shows what changed. |
+| `js/report.js` | Shared by both tools: the Markdown export and the project checker's before/after comparison (strings and plain data in and out, no DOM). |
 | `js/viewer.js` | The three.js 3D preview (`createViewer`): builds the scene from `SceneView`, decodes embedded or library-resolved textures (PNG/JPEG/BMP/TGA, alpha detected → alpha-tested material), exposes `applyTextures` / `textureStatus`, and previews blendshapes on the CPU (`setMorph`: sparse deltas over a cached rest pose). |
 | `wasm/` | **Generated** — the `crates/web-analyzer` bundle wasm-pack builds (never committed; wasm-pack writes its own `.gitignore`). |
 | `css/styles.css` | The stylesheet: tokens for both themes, the three-column layout, and the shared components documented in its header comment (`.card-grid`, `.pill`, `.badge`, `.meter`, `.tabs`, `.kbd`, `.table-wrap`, `.notice`/`.hint`, `.cli`, `.see-also`, `.btn`). Page-specific styles for the inspector live in `css/analyzer.css` / `css/viewer.css` / `css/project.css`. |

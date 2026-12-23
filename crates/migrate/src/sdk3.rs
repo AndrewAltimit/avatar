@@ -25,7 +25,9 @@
 //! `bonesAsSpheres` on.
 
 use anyhow::{Result, bail};
-use avatar_unity_yaml::{Yaml, field_f64, field_i64, ref_fileid, script_file_id};
+use avatar_unity_yaml::{
+    Yaml, field_f64, field_i64, field_text, quote_scalar, ref_fileid, script_file_id,
+};
 
 use crate::math::{Quat, Vec3, fmt};
 
@@ -336,13 +338,19 @@ impl DescriptorSpec {
         ));
         o.push_str(&format!(
             "  MouthOpenBlendShapeName: {}\n",
-            self.mouth_open_blendshape
+            quote_scalar(&self.mouth_open_blendshape)
         ));
         if self.viseme_blendshapes.is_empty() {
             o.push_str("  VisemeBlendShapes: []\n");
         } else {
             o.push_str("  VisemeBlendShapes:\n");
             for v in &self.viseme_blendshapes {
+                // An empty slot must be the empty string: a bare `-` is a null.
+                let v = if v.is_empty() {
+                    "''".to_string()
+                } else {
+                    quote_scalar(v)
+                };
                 o.push_str(&format!("  - {v}\n"));
             }
         }
@@ -844,10 +852,7 @@ impl PhysBoneSpec {
         pb.stretch_motion_curve = curve("stretchMotionCurve");
         pb.is_animated = b("isAnimated", pb.is_animated);
         pb.reset_when_disabled = b("resetWhenDisabled", false);
-        pb.parameter = body["parameter"]
-            .as_str()
-            .map(str::to_string)
-            .unwrap_or_default();
+        pb.parameter = field_text(body, "parameter").unwrap_or_default();
         pb
     }
 
@@ -1015,7 +1020,7 @@ impl PhysBoneSpec {
             "  resetWhenDisabled: {}\n",
             self.reset_when_disabled as u8
         ));
-        o.push_str(&format!("  parameter: {}\n", self.parameter));
+        o.push_str(&format!("  parameter: {}\n", quote_scalar(&self.parameter)));
         o.push_str("  showGizmos: 1\n");
         o.push_str("  boneOpacity: 0.5\n");
         o.push_str("  limitOpacity: 0.5\n");
@@ -1076,6 +1081,7 @@ mod tests {
         pb.root_transform = 5;
         pb.ignore_transforms = vec![8, 9];
         pb.pull = 0.35;
+        pb.parameter = "Tail: 1".into();
         pb.pull_curve = Curve::parse("0:0.5,1:1").unwrap();
         pb.spring_curve = Curve::parse("0:1,0.5:0.8,1:0.4").unwrap();
         pb.gravity = 0.15;
@@ -1256,7 +1262,7 @@ mod tests {
             scale_ipd: true,
             lip_sync: LipSyncStyle::VisemeBlendShape,
             viseme_mesh: 77,
-            viseme_blendshapes: vec!["vrc.v_sil".into(), "vrc.v_pp".into()],
+            viseme_blendshapes: vec!["vrc.v_sil".into(), "あ: open".into(), String::new()],
             mouth_open_blendshape: "Facial_Blends.Jaw_Down".into(),
             portrait_camera_position_offset: Vec3::ZERO,
             portrait_camera_rotation_offset: Quat::IDENTITY,
@@ -1302,8 +1308,10 @@ mod tests {
         let d = &f.documents[0].body;
         assert_eq!(d["m_Script"]["fileID"].as_i64(), Some(542108242));
         assert_eq!(d["lipSync"].as_i64(), Some(3));
+        assert_eq!(d["VisemeBlendShapes"][1].as_str(), Some("あ: open"));
+        assert_eq!(d["VisemeBlendShapes"][2].as_str(), Some(""));
         assert_eq!(d["VisemeSkinnedMesh"]["fileID"].as_i64(), Some(77));
-        assert_eq!(d["VisemeBlendShapes"].as_vec().unwrap().len(), 2);
+        assert_eq!(d["VisemeBlendShapes"].as_vec().unwrap().len(), 3);
         assert_eq!(d["customExpressions"].as_i64(), Some(1));
         assert_eq!(d["enableEyeLook"].as_i64(), Some(1));
         assert_eq!(d["customEyeLookSettings"]["eyelidType"].as_i64(), Some(2));

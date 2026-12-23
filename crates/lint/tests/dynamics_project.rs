@@ -70,4 +70,10 @@ fn lints_dynamics_project() {
         .collect();
     assert_eq!(vrc052.len(), 1, "expected one VRC052: {codes:?}");
     assert!(vrc052[0].hint.is_some());
+
+    // Five contacts: a sound one, a Proximity on a Bool, an undeclared parameter, a receiver
+    // without a parameter, and a sender without tags.
+    for code in ["VRC055", "VRC057", "VRC058", "VRC059"] {
+        assert_eq!(codes.iter().filter(|c| **c == code).count(), 1, "{code}");
+    }
 }

@@ -1,4 +1,4 @@
-<!--HEAD: <link rel="stylesheet" href="css/analyzer.css"><link rel="stylesheet" href="css/viewer.css"><script type="module" src="js/analyzer.js"></script> -->
+<!--HEAD: <link rel="stylesheet" href="css/analyzer.css"><link rel="stylesheet" href="css/viewer.css"><link rel="modulepreload" href="js/report.js"><link rel="modulepreload" href="js/viewer.js"><link rel="modulepreload" href="wasm/avatar_web_analyzer.js"><link rel="preload" href="wasm/avatar_web_analyzer_bg.wasm" as="fetch" crossorigin><script type="module" src="js/analyzer.js"></script> -->
 <header class="page-header">
   <div class="breadcrumb"><a href="index.html">home</a> &middot; inspector</div>
   <h1>Avatar inspector</h1>
@@ -7,8 +7,8 @@
     the humanoid rig as an interactive bone tree, VRChat performance meters against the PC and
     Android limits, meshes, materials, textures and blendshapes &mdash; right here in the browser.
     The analysis is the actual Rust diagnose graph (<code>avatar-fbx</code> +
-    <code>avatar-armature</code> + <code>avatar-stats</code>) compiled to WebAssembly, so it
-    matches <code>avatar describe</code> output bit for bit.
+    <code>avatar-armature</code> + <code>avatar-stats</code>) compiled to WebAssembly, so the
+    rig and rank results are the ones <code>avatar describe</code> prints.
   </p>
 </header>
 
@@ -41,6 +41,7 @@
     </div>
     <div class="an-filebar-actions">
       <button type="button" class="an-btn" id="an-download">Download report JSON</button>
+      <button type="button" class="an-btn" id="an-markdown">Copy as Markdown</button>
       <button type="button" class="an-btn" id="an-screenshot">Screenshot</button>
       <button type="button" class="an-btn" id="an-addtex" title="Match image files to the materials' texture paths by filename">Add textures&hellip;</button>
       <button type="button" class="an-btn an-btn-quiet" id="an-addtexdir" title="Add every image in a folder (e.g. the folder the .fbx sits in)">Add texture folder&hellip;</button>
@@ -48,7 +49,7 @@
     </div>
   </div>
 
-  <div id="an-viewer" class="an-viewer" hidden aria-label="3D preview of the avatar"></div>
+  <div id="an-viewer" class="an-viewer" hidden role="region" aria-label="3D preview of the avatar"></div>
   <div id="an-results"></div>
 </section>
 
@@ -58,7 +59,8 @@
     <li><strong>3D preview</strong> &mdash; the meshes are drawn from the file's raw control points
       and auto-uprighted (hips&rarr;head) exactly as <code>avatar render</code> does, with the
       skeleton, a wireframe / UV / skin-weight / normals view, and click-to-select bones that stay
-      in sync with the rig tree. See <a href="reference/render.html">rendering &amp; preview</a> for
+      in sync with the rig tree. With the view focused, arrow keys rotate it, <kbd>+</kbd> and
+      <kbd>-</kbd> zoom, and <kbd>0</kbd> resets. See <a href="reference/render.html">rendering &amp; preview</a> for
       why raw control points (not the per-cluster bind matrices) are the faithful choice for
       ripped/MMD-derived avatars.</li>
     <li><strong>Textures</strong> &mdash; embedded images are decoded straight out of the FBX
@@ -91,13 +93,14 @@
       its shape in the 3D view; several combine, and <em>Play visemes</em> cycles through the ones
       the file has (one per press if your system asks for reduced motion). A channel with
       in-between shapes is previewed with its full-weight shape only.</li>
-    <li><strong>Raw JSON</strong> &mdash; the full report, the same shape as
-      <code>avatar describe --json</code>, downloadable as a file.</li>
+    <li><strong>Raw JSON</strong> &mdash; the full report, downloadable as a file. Its <code>armature</code> and
+      <code>stats</code> parts have the same shape as in <code>avatar describe --json</code>.
+      <em>Copy as Markdown</em> copies the issues and ranks for a chat message or an issue.</li>
   </ul>
   <p>
     Only binary FBX 7.x is supported (the Autodesk / Unity / Blender default export) &mdash; ASCII
     FBX must be re-exported as binary. Project-level checks (descriptor, animators, menus,
-    <a href="reference/sdk3-lint-rules.html">the SDK3 lint rules</a>) need a full Unity project tree,
-    so those stay on the CLI: <code>avatar lint</code>.
+    <a href="reference/sdk3-lint-rules.html">the SDK3 lint rules</a>) need the Unity project:
+    use the <a href="project.html">project checker</a> or <code>avatar lint</code>.
   </p>
 </section>

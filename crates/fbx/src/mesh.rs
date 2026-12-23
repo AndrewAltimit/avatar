@@ -178,7 +178,10 @@ fn read_layer(
 
     let key_for = |k: usize| -> Option<u32> {
         match mapping.as_str() {
-            "ByControlPoint" | "ByControlpoint" => tri.control_point_of_vertex.get(k).copied(),
+            // The FBX SDK and Blender write the misspelled name.
+            "ByVertice" | "ByVertex" | "ByControlPoint" | "ByControlpoint" => {
+                tri.control_point_of_vertex.get(k).copied()
+            }
             "ByPolygonVertex" => tri.polygon_vertex_of_vertex.get(k).copied(),
             _ => None,
         }
@@ -506,6 +509,32 @@ fn chunk2(flat: &[f32]) -> Vec<[f32; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fbxcel::tree_v7400;
+
+    /// `ByVertice` is how the FBX SDK and Blender spell "one value per control point".
+    #[test]
+    fn reads_per_control_point_layers_by_either_name() {
+        for mapping in ["ByVertice", "ByControlPoint"] {
+            let tree = tree_v7400! {
+                LayerElementNormal: [0i32] {
+                    MappingInformationType: [mapping] {},
+                    ReferenceInformationType: ["Direct"] {},
+                    Normals: [vec![1.0f64, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]] {},
+                },
+            };
+            let tri = triangulate(&[0.0; 9], &[2, 0, !1]);
+            let normals = read_layer(
+                &tree.root(),
+                "LayerElementNormal",
+                "Normals",
+                "NormalsIndex",
+                3,
+                &tri,
+            );
+            let expected = vec![0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+            assert_eq!(normals, Some(expected), "{mapping}");
+        }
+    }
 
     #[test]
     fn triangulate_ignores_out_of_range_control_point_indices() {

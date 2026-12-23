@@ -106,28 +106,28 @@ the Unity-acceptance workflow.
 
 ## The FBX writer
 
-`FbxDocument` (in `avatar-fbx`) retains `fbxcel`'s mutable node `Tree`, applies edits by object id,
-and serializes back via `fbxcel`'s binary writer (`Writer::new` → `write_tree` → `finalize`). This
-resolves the long-standing open risk of native FBX write-back (`PLAN.md` §8). Round-trip fidelity is
-covered by non-gated unit tests in `avatar-fbx`; by a non-gated `avatar-armature` integration test
-(`tests/synthetic_fix.rs`) that synthesizes a broken Mixamo-style rig as a binary FBX in memory and
-runs the full `plan → apply → write → reload` pipeline; and by an `AVATAR_SAMPLE_FBX`-gated test that
-applies a full plan to a real Mixamo FBX. All assert the renames persisted, the plan is idempotent,
-and the flagged reparent is *not* applied.
+`FbxDocument` (in `avatar-fbx`) keeps the file's bytes next to `fbxcel`'s decoded node `Tree`. Edits
+go to the tree by object id; saving copies the original bytes, replaces only the edited attributes,
+and shifts the node offsets behind them (`splice.rs`). An unedited document is written back byte for
+byte. Arrays keep their compression, so a repaired file is about the size of the original.
 
-**Known characteristic:** the writer re-emits array data (vertices, weights, keyframes)
-*uncompressed*, so a written FBX is typically larger than an original that used deflate — a
-property of `fbxcel`'s `write_tree`.
+**The footer code.** Every binary FBX ends with a 16-byte code computed from its `CreationTime`.
+Autodesk's FBX SDK, which Unity's importer is built on, checks it and refuses a file where it doesn't
+match with "File is corrupted". Until 2026-12 this crate serialized through `fbxcel`'s `write_tree`,
+which writes a constant there, so **every FBX it wrote was unreadable to the SDK**; that is the
+likely cause of the rewritten avatar that imported invisible in Unity 2022.3 (2026-08-18). `fbxcel`
+itself, Blender and this repo's own readers don't check the code, so nothing here noticed. To heal a
+file written back then, save it again with any edit command: the constant is recognized and
+replaced with the right code.
 
-**Open problem — Unity import of a rewritten *skinned* avatar (2026-08-18):** a full-avatar
-FBX (Blender export, 3 skinned meshes, 148 bones, blendshapes) rewritten by this writer with only
-`LayerElementMaterial` changed re-loads fine here (same objects, geometry, skin, blendshapes,
-`avatar lint`/`stats`/`armature check` identical) but imported **invisible** in Unity 2022.3 —
-Unity re-imported it without visible geometry. Not yet diagnosed (candidates: something Unity
-requires that `write_tree` emits differently for large uncompressed arrays or the footer, or
-sub-asset ids shifting so the prefab's mesh references dangle). Until it is, treat any written
-FBX destined for Unity as **unverified**: keep the original, and prefer the texture-side route
-(`--uv-mask`, below) or a Blender re-export for mesh edits.
+**What is verified.** A Blender 5.0 export with a skinned, blendshaped, two-material mesh, put through
+`armature fix` and `fbx reslot`, loads in FBX SDK 2020.2 and passes its scene check with the same
+geometry, skin weights and shapes as the original, and in Blender. In the test suite, edits are
+compared byte for byte with a from-scratch serialization of the edited tree, for 32- and 64-bit
+files (`crates/fbx/tests/write_back.rs`); `avatar-armature`'s `tests/synthetic_fix.rs` runs
+plan → apply → write → reload; an `AVATAR_SAMPLE_FBX`-gated test does so on a real file.
+**Not yet repeated:** the import into the Unity editor itself. Look at the avatar there before
+replacing the original.
 
 ## Beyond the armature: `avatar fbx reslot` (per-polygon material slots)
 

@@ -21,9 +21,10 @@ owns a graph of further objects, linked by local `fileID`s:
 |----------|--------|-------------------------------|
 | `91` | `AnimatorController` | name, declared parameters (`m_AnimatorParameters`) |
 | `1107` | `AnimatorStateMachine` | child-state count, whether `m_DefaultState` resolves |
-| `1102` | `AnimatorState` | `m_WriteDefaultValues` and the `m_Motion` reference (one per state) |
+| `1102` | `AnimatorState` | `m_WriteDefaultValues`, the `m_Motion` reference, and the active Speed / Motion Time / Mirror / Cycle Offset parameters |
 | `1101` / `1109` | `AnimatorStateTransition` / `AnimatorTransition` | each `m_Conditions` entry |
 | `206` | `BlendTree` | blend type, blend parameter(s), per-child direct parameters + external child-motion guids |
+| `114` | VRChat's Avatar Parameter Driver (a state behaviour) | each operation's type, destination, and (Copy only) source |
 
 ### Aggregate, not full graph
 
@@ -58,7 +59,10 @@ somehow held more, the owned objects are attributed to the controller as a whole
 - **`StateInfo { name, write_defaults, motion }`** — one per `AnimatorState`, in document order
   (`states` on the controller). `motion` is a **`MotionRef { file_id, guid }`**: a local blend
   tree (`fileID` only), an external clip (`guid` set), or null (`is_set()` false).
-  `blend_tree_motion_guids` collects every external guid a blend-tree child references.
+  `blend_tree_motion_guids` collects every external guid a blend-tree child references, and
+  `state_parameters` the names states read directly.
+- **`DriverOperation { kind, destination, source }`** (`driver_operations`) — one Avatar Parameter
+  Driver operation: 0 Set, 1 Add, 2 Random, 3 Copy.
 
 ## AnimationClip (`.anim`, class 74)
 

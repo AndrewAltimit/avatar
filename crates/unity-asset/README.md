@@ -21,7 +21,8 @@ Unity serialization, not VRChat specifics.
 - `AnimatorController::from_file(&UnityFile) -> Option<Self>` — aggregate a parsed `.controller`.
 - Exposes `parameters`, `conditions`, `blend_trees` (with `referenced_parameters()` respecting blend
   type), `state_machines` (default-state presence), `write_defaults` per state, `states` (name +
-  `MotionRef`), and `blend_tree_motion_guids`.
+  `MotionRef`), `blend_tree_motion_guids`, `state_parameters` (motion time, speed, …), and
+  `driver_operations` (Avatar Parameter Drivers).
 - `AnimationClip::from_file(&UnityFile) -> Option<Self>` — a `.anim`'s curve *bindings*
   (`float_curves`, `transform_curves`, `pptr_curves`; `is_empty()` / `animates_transforms()` /
   `animates_muscles()`).

@@ -3,7 +3,7 @@
 //! the wasm bundle (the workspace confines `glam` to the runtime-rig + render crates).
 //!
 //! Conventions match `glam`: column vectors, `Mat4` stored as four columns, quaternions as
-//! `(x, y, z, w)`, and `Quat::from_euler_xyz` = `Rx · Ry · Rz` (glam's `EulerRot::XYZ`).
+//! `(x, y, z, w)`, and `Quat::from_euler_xyz` = `Rz · Ry · Rx` (glam's `EulerRot::ZYX`).
 
 use avatar_fbx::LocalTransform;
 
@@ -151,12 +151,13 @@ impl Quat {
         }
     }
 
-    /// `Rx(x) · Ry(y) · Rz(z)` — FBX's default `Lcl Rotation` order (glam `EulerRot::XYZ`).
+    /// `Rz(z) · Ry(y) · Rx(x)`: turn about X first, as FBX's default `Lcl Rotation` order says (glam
+    /// `EulerRot::ZYX`).
     /// Angles in radians.
     pub fn from_euler_xyz(x: f32, y: f32, z: f32) -> Quat {
-        Quat::from_axis_angle(Vec3::X, x)
+        Quat::from_axis_angle(Vec3::Z, z)
             * Quat::from_axis_angle(Vec3::Y, y)
-            * Quat::from_axis_angle(Vec3::Z, z)
+            * Quat::from_axis_angle(Vec3::X, x)
     }
 
     pub fn normalize(self) -> Quat {
@@ -297,10 +298,10 @@ mod tests {
     }
 
     #[test]
-    fn euler_xyz_composes_x_then_y_then_z_matrices() {
-        // Rx(90)·Ry(90) applied to +Z: Ry first maps Z → X, then Rx leaves X alone.
+    fn euler_xyz_turns_about_x_first() {
+        // Rx first maps Y → Z, then Ry maps Z → X.
         let q = Quat::from_euler_xyz(90f32.to_radians(), 90f32.to_radians(), 0.0);
-        assert!(close(q.rotate(Vec3::Z), Vec3::X));
+        assert!(close(q.rotate(Vec3::Y), Vec3::X));
         // Rx(90) alone: Y → Z.
         let q = Quat::from_euler_xyz(90f32.to_radians(), 0.0, 0.0);
         assert!(close(q.rotate(Vec3::Y), Vec3::Z));

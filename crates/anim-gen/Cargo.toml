@@ -13,7 +13,7 @@ anyhow.workspace = true
 serde = { workspace = true }
 serde_json.workspace = true
 avatar-unity-yaml = { path = "../unity-yaml" }
+avatar-vrc-descriptor = { path = "../vrc-descriptor" }
 
 [dev-dependencies]
 avatar-unity-asset = { path = "../unity-asset" }
-avatar-vrc-descriptor = { path = "../vrc-descriptor" }
