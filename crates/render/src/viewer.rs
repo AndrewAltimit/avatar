@@ -18,8 +18,11 @@ use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use crate::gpu::{Batch, Globals, SAMPLES, SHADER, build_geometry, upload_texture};
-use crate::{Camera, Scene};
+use crate::gpu::{
+    Batch, Globals, SAMPLES, build_geometry, device_limits, mesh_pipeline, texture_sampler,
+    upload_texture,
+};
+use crate::{Camera, Light, Scene};
 
 /// Open a window showing `scene` and run the interactive event loop until the window is closed.
 /// `title` labels the window. Returns once the user exits. Errors if no display/GPU is available.
@@ -194,8 +197,7 @@ struct State {
     msaa_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     background: [f32; 4],
-    light_dir: [f32; 4],
-    light_color: [f32; 4],
+    light: Light,
 
     orbit: Orbit,
     home: Orbit,
@@ -224,7 +226,7 @@ impl State {
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("avatar-viewer"),
                 required_features: wgpu::Features::empty(),
-                required_limits: wgpu::Limits::downlevel_defaults(),
+                required_limits: device_limits(&adapter),
                 memory_hints: wgpu::MemoryHints::Performance,
                 experimental_features: wgpu::ExperimentalFeatures::disabled(),
                 trace: wgpu::Trace::Off,
@@ -296,16 +298,7 @@ impl State {
             }],
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("texture-sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            address_mode_w: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
-            ..Default::default()
-        });
+        let sampler = texture_sampler(&device);
         let tex_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("texture-bgl"),
             entries: &[
@@ -360,57 +353,10 @@ impl State {
             .collect();
         let scene_bgs: Vec<wgpu::BindGroup> = scene_views.iter().map(make_tex_bg).collect();
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("mesh-shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(SHADER)),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("pl"),
-            bind_group_layouts: &[Some(&globals_bgl), Some(&tex_bgl)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("mesh-pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs"),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: 12 * 4,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2],
-                }],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs"),
-                targets: &[Some(format.into())],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::gpu::DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: SAMPLES,
-                ..Default::default()
-            },
-            multiview_mask: None,
-            cache: None,
-        });
+        let pipeline = mesh_pipeline(&device, &[Some(&globals_bgl), Some(&tex_bgl)], format);
 
         let (msaa_view, depth_view) = make_targets(&device, format, w, h);
         let home = Orbit::from_camera(&scene.camera);
-        let ld = scene.light.direction.normalize_or(Vec3::NEG_Y);
 
         Ok(State {
             window,
@@ -430,13 +376,7 @@ impl State {
             msaa_view,
             depth_view,
             background: scene.background,
-            light_dir: [ld.x, ld.y, ld.z, 0.0],
-            light_color: [
-                scene.light.color[0],
-                scene.light.color[1],
-                scene.light.color[2],
-                scene.light.ambient,
-            ],
+            light: scene.light,
             orbit: home,
             home,
             // Walk speed scaled to the framed size so it feels right at any world scale.
@@ -535,11 +475,7 @@ impl State {
         let view = frame.texture.create_view(&Default::default());
 
         let aspect = self.config.width as f32 / self.config.height.max(1) as f32;
-        let globals = Globals {
-            view_proj: self.orbit.camera().view_proj(aspect).to_cols_array_2d(),
-            light_dir: self.light_dir,
-            light_color: self.light_color,
-        };
+        let globals = Globals::new(&self.orbit.camera(), &self.light, aspect);
         self.queue
             .write_buffer(&self.ubuf, 0, bytemuck::bytes_of(&globals));
 
