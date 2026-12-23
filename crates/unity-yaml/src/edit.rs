@@ -69,7 +69,7 @@ use anyhow::{Context, Result, bail};
 
 use yaml_rust2::YamlLoader;
 
-use crate::{UnityFile, parse_header};
+use crate::{QUOTE_INDENT, UnityFile, parse_header};
 
 /// A scalar value to write, rendered the way Unity serializes it.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -185,7 +185,11 @@ fn decode_scalar(raw: &str) -> String {
     if !(raw.starts_with(['\'', '"', '|', '>']) || raw.contains('\n')) {
         return raw.to_string();
     }
-    YamlLoader::load_from_str(&format!("k: {raw}\n"))
+    // As in the reader: a closing quote at column 0 has to be indented.
+    let raw_indented = raw
+        .replace("\n'", &format!("\n{QUOTE_INDENT}'"))
+        .replace("\n\"", &format!("\n{QUOTE_INDENT}\""));
+    YamlLoader::load_from_str(&format!("k: {raw_indented}\n"))
         .ok()
         .and_then(|docs| docs.first()?["k"].as_str().map(str::to_string))
         .unwrap_or_else(|| raw.to_string())
@@ -287,6 +291,13 @@ pub struct DocSpan {
 }
 
 impl DocSpan {
+    /// Move by the distance from `from` to `to`.
+    fn shift(&mut self, from: usize, to: usize) {
+        for r in [&mut self.header, &mut self.body] {
+            *r = r.start - from + to..r.end - from + to;
+        }
+    }
+
     /// The byte range of this document's header line in the file text.
     pub fn header_range(&self) -> Range<usize> {
         self.header.clone()
@@ -544,7 +555,14 @@ impl EditableUnityFile {
                     && let Ok(loc) = self.locate_sequence(doc, list)
                     && let Some(elem) = loc.elems.get(*i)
                 {
-                    return Ok(block(ValueKind::Mapping, elem.clone()));
+                    let text = self.text[elem.clone()].trim_start();
+                    let inner = text.strip_prefix('-').unwrap_or(text).trim_start_matches(' ');
+                    let kind = if inner == "-" || inner.starts_with("- ") {
+                        ValueKind::Sequence
+                    } else {
+                        ValueKind::Mapping
+                    };
+                    return Ok(block(kind, elem.clone()));
                 }
                 return Err(e);
             }
@@ -811,6 +829,9 @@ impl EditableUnityFile {
 
     /// Replace `range` with `with` — its line breaks converted to the file's own — then re-derive
     /// document spans. The result is validated first; if it does not parse, nothing changes.
+    ///
+    /// Documents parse independently of each other, so only the ones the edit touches are looked at
+    /// again; a prefab rewrite makes hundreds of edits to a file of thousands of documents.
     fn replace(&mut self, range: Range<usize>, with: &str) -> Result<()> {
         let crlf = self
             .text
@@ -820,11 +841,28 @@ impl EditableUnityFile {
         if crlf {
             with = with.replace('\n', "\r\n");
         }
-        let mut text = self.text.clone();
-        text.replace_range(range, &with);
-        UnityFile::parse(&text)?;
-        self.docs = Self::compute_docs(&text);
-        self.text = text;
+        // The documents overlapping or adjoining the edit, and the text they span.
+        let lo = self.docs.partition_point(|d| d.body.end < range.start);
+        let hi = self.docs.partition_point(|d| d.header.start <= range.end);
+        let start = match self.docs.get(lo) {
+            Some(d) if lo < hi => d.header.start.min(range.start),
+            _ => range.start,
+        };
+        let end = match hi.checked_sub(1).and_then(|last| self.docs.get(last)) {
+            Some(d) if lo < hi => d.body.end.max(range.end),
+            _ => range.end,
+        };
+        let edited = [&self.text[start..range.start], &with, &self.text[range.end..end]].concat();
+        UnityFile::parse(&edited)?;
+        let mut docs = Self::compute_docs(&edited);
+        for d in &mut docs {
+            d.shift(0, start);
+        }
+        for d in &mut self.docs[hi..] {
+            d.shift(end, start + edited.len());
+        }
+        self.docs.splice(lo..hi, docs);
+        self.text.replace_range(range, &with);
         Ok(())
     }
 
@@ -852,12 +890,8 @@ impl EditableUnityFile {
         let mut docs = Vec::new();
         for (h, &header_start) in header_lines.iter().enumerate() {
             // Header line runs to the start of the next line (or EOF).
-            let next_line = line_starts
-                .iter()
-                .copied()
-                .find(|&s| s > header_start)
-                .unwrap_or(len);
-            let header_end = next_line;
+            let next = line_starts.partition_point(|&s| s <= header_start);
+            let header_end = line_starts.get(next).copied().unwrap_or(len);
             let body_start = header_end;
             let body_end = header_lines.get(h + 1).copied().unwrap_or(len);
 
@@ -1950,5 +1984,72 @@ MonoBehaviour:
             .set_scalar(0, &parse_path("list/0/sub"), Scalar::Int(1))
             .unwrap_err();
         assert!(e.to_string().contains("nested block"), "{e}");
+    }
+
+    /// Unity closes a string that ends in a line break with a quote at column 0.
+    #[test]
+    fn a_string_ending_in_a_line_break_is_read_and_edited() {
+        let src = "--- !u!102 &5\nTextMesh:\n  m_Text: 'one\n\n    two\n\n'\n  m_List:\n  - t: \"a\\nb\n\n\"\n  m_Name: N\n";
+        for src in [src.to_string(), src.replace('\n', "\r\n")] {
+            let mut f = EditableUnityFile::parse(&src).unwrap();
+            let get = |f: &EditableUnityFile, p: &str| f.get(0, &parse_path(p)).unwrap().scalar();
+            assert_eq!(get(&f, "m_Text").as_deref(), Some("one\ntwo\n"));
+            assert_eq!(get(&f, "m_List/0/t").as_deref(), Some("a\nb\n"));
+            assert_eq!(
+                reparsed(&f).body["m_Text"].as_str(),
+                Some("one\ntwo\n"),
+                "the reader agrees"
+            );
+            f.set_scalar(0, &parse_path("m_Name"), Scalar::Str("M"))
+                .unwrap();
+            assert_eq!(f.text(), src.replace("m_Name: N", "m_Name: M"));
+            f.set_scalar(0, &parse_path("m_Text"), Scalar::Str("x"))
+                .unwrap();
+            assert!(f.text().contains("  m_Text: x"), "{}", f.text());
+            assert_eq!(f.text().matches('\'').count(), 0);
+        }
+    }
+
+    /// Edits only look again at the documents they touch; the spans must come out as if the whole
+    /// file had been scanned.
+    #[test]
+    fn document_spans_stay_right_after_every_kind_of_edit() {
+        let src = "%YAML 1.1\n--- !u!1 &1\nA:\n  l: []\n--- !u!4 &-2 stripped\n--- !u!4 &3\nB:\n  n: x\n--- !u!1 &4\nC:\n  n: y";
+        let mut f = EditableUnityFile::parse(src).unwrap();
+        type Edit = fn(&mut EditableUnityFile) -> Result<()>;
+        let edits: [Edit; 9] = [
+            |f| f.set_scalar(2, &parse_path("n"), Scalar::Str("longer")),
+            |f| f.append_sequence_item(0, &parse_path("l"), "{fileID: 3}"),
+            |f| f.append_document(1, 5, "D:\n  n: z").map(|_| ()),
+            |f| f.retag_document(2, 114, 33),
+            |f| f.replace_document_body(3, "C:\n  n: q\n  m: r"),
+            |f| f.remove_document(1),
+            |f| f.remove_document(0),
+            |f| f.remove_document(2),
+            |f| f.set_scalar(1, &parse_path("m"), Scalar::Str("s")),
+        ];
+        let spans = |docs: &[DocSpan]| -> Vec<_> {
+            docs.iter()
+                .map(|d| {
+                    let ids = (d.class_id, d.file_id, d.stripped, d.type_name.clone());
+                    (ids, d.header_range(), d.body_range())
+                })
+                .collect()
+        };
+        for (i, edit) in edits.iter().enumerate() {
+            edit(&mut f).unwrap();
+            let fresh = EditableUnityFile::parse(f.text()).unwrap();
+            assert_eq!(
+                spans(f.documents()),
+                spans(fresh.documents()),
+                "edit {i}\n{}",
+                f.text()
+            );
+        }
+        assert_eq!(f.documents().len(), 2);
+        // A refused edit changes nothing.
+        let before = f.text().to_string();
+        assert!(f.replace_document_body(0, "B: [\n").is_err());
+        assert_eq!(f.text(), before);
     }
 }
