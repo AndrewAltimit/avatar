@@ -140,8 +140,8 @@ READMEs. What exists today, with its doc:
 - **FBX** — read (incl. blendshape channels) + native binary write-back (`avatar_fbx::FbxDocument`);
   `avatar armature check|fix` — canonical humanoid renames applied natively; `avatar fbx reslot` —
   per-polygon material-slot reassignment by region/brightness (a glowing strand → the black slot),
-  or its `--uv-mask` footprint for a texture-side fix — **the writer's output is not yet proven to
-  import in Unity for a full skinned avatar** (see armature-repair.md); `avatar fbx blendshapes` —
+  or its `--uv-mask` footprint for a texture-side fix (written files load in Autodesk's FBX SDK; the
+  Unity editor import is still to be repeated, see armature-repair.md); `avatar fbx blendshapes` —
   per-channel material slots (which material an emote overlay shape renders with);
   topology/scale/orientation flagged **and** emitted as a headless-Blender repair script
   (`--blender-script`, [`armature-repair.md`](docs/reference/armature-repair.md)).
@@ -213,10 +213,10 @@ CI. See [`PLAN.md`](PLAN.md).
   (see [`rig-runtime.md`](docs/reference/rig-runtime.md)); the avatar renderer deliberately uses raw
   control points, not the per-cluster bind matrices, which ripped/MMD→FBX avatars ship broken
   ([`render.md`](docs/reference/render.md)).
-- **`fbxcel`'s `write_tree` re-emits arrays uncompressed** — a written FBX is larger than the input
-  and re-loads identically here, but a rewritten full skinned avatar imported *invisible* in Unity
-  2022.3 (open problem; [`armature-repair.md`](docs/reference/armature-repair.md)) — don't ship a
-  written FBX to Unity without checking it there.
+- **Never write a user's FBX with `fbxcel`'s `write_tree`.** It puts a constant where the footer code
+  belongs, and the FBX SDK (Unity) rejects the file as corrupted, while everything here still reads it.
+  `FbxDocument::to_bytes` patches the original bytes instead
+  ([`armature-repair.md`](docs/reference/armature-repair.md)).
 - **SDK3 script references are DLL class hashes, not `11500000`.** Every SDK3 runtime class lives in
   a DLL, so `m_Script` is `{fileID: <MD4 class hash>, guid: <dll guid>, type: 3}` —
   `avatar_unity_yaml::script_file_id(namespace, class)` derives the hash (test-pinned against the

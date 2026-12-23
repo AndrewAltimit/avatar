@@ -141,11 +141,11 @@ Locked to the `legend-of-legaia-re` style — see `CLAUDE.md`. Addition vs. Lega
 
 ## 8. Risks
 
-1. **FBX write-back** (was the biggest). **Resolved in M3.** `fbxcel` 0.9's `writer` feature gives a
-   mutable tree + binary serializer (`Writer::write_tree`/`finalize`); `avatar-fbx`'s `FbxDocument`
-   loads, edits by object id, and writes back. Proven by round-trip tests, including an
-   `AVATAR_SAMPLE_FBX`-gated apply-on-a-real-Mixamo-FBX test. Residual: final acceptance is a manual
-   Unity import. Note `write_tree` re-emits arrays uncompressed (larger files, semantically fine).
+1. **FBX write-back** (was the biggest). **Resolved.** `avatar-fbx`'s `FbxDocument` edits by object id
+   and writes by patching the original bytes, so everything it wasn't asked to change survives. The M3
+   version serialized through `fbxcel`'s `write_tree`, whose placeholder footer made Autodesk's FBX SDK
+   refuse every file; output is now checked against the SDK (`docs/reference/armature-repair.md`).
+   Residual: final acceptance is a manual Unity import.
    The Blender-headless fallback is reserved for mutations that *require* re-transforming geometry
    (scale/orientation normalization), which M3 deliberately flags rather than applies.
 2. **UnityYAML round-trip + `.meta` GUIDs.** Read/lint low-risk; *generating whole assets* needs

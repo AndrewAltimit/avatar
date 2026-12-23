@@ -18,9 +18,10 @@
 mod mesh;
 mod morph;
 mod skim;
+mod splice;
 
 use std::fs::File;
-use std::io::{BufReader, Cursor};
+use std::io::{BufReader, Cursor, Read as _};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
@@ -28,7 +29,6 @@ use fbxcel::low::FbxVersion;
 use fbxcel::low::v7400::AttributeValue;
 use fbxcel::tree::any::AnyTree;
 use fbxcel::tree::v7400::{NodeHandle, NodeId, Tree};
-use fbxcel::writer::v7400::binary::{FbxFooter, Writer};
 
 pub use morph::MorphTarget;
 pub use skim::count_triangles;
@@ -244,11 +244,6 @@ fn check_depth(tree: &Tree, src: &str) -> Result<()> {
     Ok(())
 }
 
-/// Load and parse a binary FBX file into a versioned node tree.
-fn load_tree(path: &Path) -> Result<(FbxVersion, Tree)> {
-    parse_tree(open_fbx(path)?, &path.display().to_string())
-}
-
 fn open_fbx(path: &Path) -> Result<BufReader<File>> {
     // Distinguish the common, recoverable mistakes up front so the error tells the caller (or an
     // agent) what to fix, rather than surfacing a bare "No such file or directory (os error 2)" or a
@@ -289,19 +284,48 @@ fn fbx_version_to_u32(version: FbxVersion) -> u32 {
 pub struct FbxDocument {
     version: FbxVersion,
     tree: Tree,
+    /// The file as read: what [`to_bytes`](Self::to_bytes) patches.
+    source: Vec<u8>,
+    /// Attributes that differ from `source`. The set of nodes never changes.
+    edited: splice::Edited,
 }
 
 impl FbxDocument {
     /// Load and parse a binary FBX file, retaining its tree for editing.
     pub fn load(path: &Path) -> Result<Self> {
-        let (version, tree) = load_tree(path)?;
-        Ok(Self { version, tree })
+        let mut source = Vec::new();
+        open_fbx(path)?
+            .read_to_end(&mut source)
+            .with_context(|| format!("reading FBX file {}", path.display()))?;
+        Self::parse(source, &path.display().to_string())
     }
 
     /// Parse a binary FBX document from an in-memory byte buffer.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
-        let (version, tree) = parse_tree(Cursor::new(bytes), "<bytes>")?;
-        Ok(Self { version, tree })
+        Self::parse(bytes.to_vec(), "<bytes>")
+    }
+
+    fn parse(source: Vec<u8>, name: &str) -> Result<Self> {
+        let (version, tree) = parse_tree(Cursor::new(&source), name)?;
+        Ok(Self {
+            version,
+            tree,
+            source,
+            edited: splice::Edited::new(),
+        })
+    }
+
+    /// Replace an attribute, noting it for [`to_bytes`](Self::to_bytes). False if the node has no
+    /// attribute at `index`.
+    fn set_attribute(&mut self, node: NodeId, index: usize, value: AttributeValue) -> bool {
+        let Some(attribute) = self.tree.get_attribute_mut(node, index) else {
+            return false;
+        };
+        if *attribute != value {
+            *attribute = value;
+            self.edited.entry(node).or_default().insert(index);
+        }
+        true
     }
 
     /// The flattened read view (objects, connections, global settings), recomputed from the
@@ -359,9 +383,7 @@ impl FbxDocument {
         } else {
             format!("{new_name}\u{0}\u{1}{class}")
         };
-        if let Some(AttributeValue::String(s)) = self.tree.get_attribute_mut(node, 1) {
-            *s = combined;
-        }
+        self.set_attribute(node, 1, AttributeValue::String(combined));
         Ok(())
     }
 
@@ -381,9 +403,8 @@ impl FbxDocument {
         }
         .with_context(|| format!("no OO connection found for child object id {child_id}"))?;
 
-        match self.tree.get_attribute_mut(c_node, 2) {
-            Some(attr) => *attr = AttributeValue::I64(new_parent_id),
-            None => bail!("connection for child id {child_id} has no parent attribute"),
+        if !self.set_attribute(c_node, 2, AttributeValue::I64(new_parent_id)) {
+            bail!("connection for child id {child_id} has no parent attribute");
         }
         Ok(())
     }
@@ -404,9 +425,8 @@ impl FbxDocument {
         let node = self
             .global_setting_node(key)
             .with_context(|| format!("GlobalSettings property {key} not found"))?;
-        match self.tree.get_attribute_mut(node, 4) {
-            Some(attr) => *attr = AttributeValue::F64(value),
-            None => bail!("GlobalSettings {key} has no value attribute"),
+        if !self.set_attribute(node, 4, AttributeValue::F64(value)) {
+            bail!("GlobalSettings {key} has no value attribute");
         }
         Ok(())
     }
@@ -416,9 +436,8 @@ impl FbxDocument {
         let node = self
             .global_setting_node(key)
             .with_context(|| format!("GlobalSettings property {key} not found"))?;
-        match self.tree.get_attribute_mut(node, 4) {
-            Some(attr) => *attr = AttributeValue::I32(value),
-            None => bail!("GlobalSettings {key} has no value attribute"),
+        if !self.set_attribute(node, 4, AttributeValue::I32(value)) {
+            bail!("GlobalSettings {key} has no value attribute");
         }
         Ok(())
     }
@@ -444,10 +463,9 @@ impl FbxDocument {
             .with_context(|| format!("object id {id} has no Lcl Scaling property"))?;
 
         for i in 4..=6 {
-            if let Some(attr) = self.tree.get_attribute_mut(scaling, i)
-                && let Some(v) = as_f64(attr)
-            {
-                *attr = AttributeValue::F64(v * factor);
+            let old = scaling.to_handle(&self.tree).attributes().get(i);
+            if let Some(v) = old.and_then(as_f64) {
+                self.set_attribute(scaling, i, AttributeValue::F64(v * factor));
             }
         }
         Ok(())
@@ -561,15 +579,11 @@ impl FbxDocument {
             "AllSame" | "AllSameForAll" => {
                 let slot = table.first().copied().unwrap_or(0);
                 table = vec![slot; n_poly];
-                if let Some(n) = mapping_node
-                    && let Some(AttributeValue::String(s)) = self.tree.get_attribute_mut(n, 0)
-                {
-                    *s = "ByPolygon".to_string();
+                if let Some(n) = mapping_node {
+                    self.set_attribute(n, 0, AttributeValue::String("ByPolygon".to_string()));
                 }
-                if let Some(n) = ref_node
-                    && let Some(AttributeValue::String(s)) = self.tree.get_attribute_mut(n, 0)
-                {
-                    *s = "IndexToDirect".to_string();
+                if let Some(n) = ref_node {
+                    self.set_attribute(n, 0, AttributeValue::String("IndexToDirect".to_string()));
                 }
             }
             other => bail!("unsupported material MappingInformationType '{other}'"),
@@ -584,23 +598,14 @@ impl FbxDocument {
                 changed += 1;
             }
         }
-        if let Some(AttributeValue::ArrI32(v)) = self.tree.get_attribute_mut(materials_node, 0) {
-            *v = table;
-        }
+        self.set_attribute(materials_node, 0, AttributeValue::ArrI32(table));
         Ok(changed)
     }
 
-    /// Serialize the current tree to a binary FBX byte buffer.
+    /// The document as a binary FBX file: the bytes it was read from with only the edited attributes
+    /// replaced, so an unedited document comes back byte for byte.
     pub fn to_bytes(&self) -> Result<Vec<u8>> {
-        let mut writer = Writer::new(Cursor::new(Vec::new()), self.version)
-            .map_err(|e| anyhow::anyhow!("initializing FBX writer: {e}"))?;
-        writer
-            .write_tree(&self.tree)
-            .map_err(|e| anyhow::anyhow!("writing FBX tree: {e}"))?;
-        let sink = writer
-            .finalize_and_flush(&FbxFooter::default())
-            .map_err(|e| anyhow::anyhow!("finalizing FBX: {e}"))?;
-        Ok(sink.into_inner())
+        splice::write(&self.source, &self.tree, &self.edited).context("writing FBX")
     }
 
     /// Write the current tree to a binary FBX file.
@@ -783,6 +788,7 @@ fn as_str(v: &AttributeValue) -> Option<&str> {
 mod tests {
     use super::*;
     use fbxcel::tree_v7400;
+    use fbxcel::writer::v7400::binary::{FbxFooter, Writer};
 
     /// A tiny but realistic FBX tree: GlobalSettings, three skeleton `Model`s wired Hips ->
     /// LeftArm -> LeftForeArm via `OO` connections, and a baked uniform scale on the root.
