@@ -128,9 +128,21 @@ fn read_pose(args: &[OscType]) -> Option<Pose6dof> {
     if f.len() < 7 {
         return None;
     }
+    let position = Vec3::new(f[0], f[1], f[2]);
+    let orientation = Quat::from_xyzw(f[3], f[4], f[5], f[6]);
+    let length = orientation.length();
+    // One NaN here would spread through the IK into the whole pose.
+    if !position.is_finite() || !length.is_finite() {
+        return None;
+    }
     Some(Pose6dof {
-        position: Vec3::new(f[0], f[1], f[2]),
-        orientation: Quat::from_xyzw(f[3], f[4], f[5], f[6]).normalize(),
+        position,
+        // An untracked device sends an all-zero rotation.
+        orientation: if length > 1e-6 {
+            orientation / length
+        } else {
+            Quat::IDENTITY
+        },
     })
 }
 
@@ -175,6 +187,22 @@ mod tests {
         apply_message(&mut state, "/tracking/hmd", &args);
         assert_eq!(state.hmd.position, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(state.hmd.orientation, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn an_untracked_or_broken_pose_never_becomes_nan() {
+        let mut state = TrackerState::default();
+        let zeros = vec![OscType::Float(0.0); 7];
+        apply_message(&mut state, "/tracking/hmd", &zeros);
+        assert_eq!(state.hmd.orientation, Quat::IDENTITY);
+        for bad in [f32::NAN, f32::INFINITY] {
+            for i in [0, 4] {
+                let mut args = zeros.clone();
+                args[i] = OscType::Float(bad);
+                apply_message(&mut state, "/tracking/hmd", &args);
+            }
+        }
+        assert_eq!(state.hmd, Pose6dof::default());
     }
 
     #[test]
