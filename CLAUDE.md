@@ -110,9 +110,9 @@ Unity or the VRChat SDK upload step (interactive VRChat-account login, effective
 
 ```sh
 cargo build --workspace
-cargo clippy --all-targets --workspace -- -D warnings
+cargo clippy --all-targets --workspace --features avatar-input/osc -- -D warnings
 cargo fmt --all -- --check
-cargo test --workspace
+cargo test --workspace --features avatar-input/osc   # nothing else turns that feature on
 cargo run -p avatar-cli -- <subcommand>
 # The docs site's in-browser analyzer (also built by CI on every Pages deploy):
 cargo build -p avatar-web-analyzer --target wasm32-unknown-unknown   # cheap wasm regression check
@@ -175,7 +175,8 @@ READMEs. What exists today, with its doc:
   bin, OSCQuery-advertised); `replay` simulates a `.controller` against a captured log — the
   state timeline the FX actually went through ([`osc-runtime.md`](docs/reference/osc-runtime.md)).
 - **Packaging / preview** — `avatar unitypackage info|list|extract|testbed`
-  ([`unitypackage.md`](docs/reference/unitypackage.md)); `avatar render` / `avatar view` wgpu preview
+  ([`unitypackage.md`](docs/reference/unitypackage.md)); `avatar render` / `avatar view` wgpu preview,
+  incl. `--views` contact sheets, `--turntable` frames, `--blendshape` and `--frame head`
   ([`render.md`](docs/reference/render.md)).
 - **Agent surface** — `--json` across the read/generate commands, `avatar schema`, and `avatar mcp
   serve` (non-writing MCP server incl. `avatar_physbone_list` and text-returning `avatar_gen_*` generation tools,
@@ -211,6 +212,7 @@ generated Blender repair script under CI. See [`PLAN.md`](PLAN.md).
   (see [`rig-runtime.md`](docs/reference/rig-runtime.md)); the avatar renderer deliberately uses raw
   control points, not the per-cluster bind matrices, which ripped/MMD→FBX avatars ship broken
   ([`render.md`](docs/reference/render.md)).
+- **FBX `Lcl Rotation` XYZ is `Rz·Ry·Rx`** (glam `EulerRot::ZYX`), and Unity negates X on FBX import.
 - **Never write a user's FBX with `fbxcel`'s `write_tree`.** It puts a constant where the footer code
   belongs, and the FBX SDK (Unity) rejects the file as corrupted, while everything here still reads it.
   `FbxDocument::to_bytes` patches the original bytes instead

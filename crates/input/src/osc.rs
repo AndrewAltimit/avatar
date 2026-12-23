@@ -55,7 +55,7 @@ impl TrackerSource for OscSource {
         loop {
             match self.socket.recv_from(&mut self.buf) {
                 Ok((n, _)) => {
-                    if let Ok((_, packet)) = rosc::decoder::decode_udp(&self.buf[..n]) {
+                    if let Some(packet) = decode(&self.buf[..n]) {
                         apply_packet(&mut self.state, &packet);
                     }
                 }
@@ -65,6 +65,21 @@ impl TrackerSource for OscSource {
         }
         self.state.clone()
     }
+}
+
+/// Most bundles accepted in one datagram.
+const MAX_BUNDLES: usize = 64;
+
+/// Decode one datagram; `None` if it is malformed.
+fn decode(datagram: &[u8]) -> Option<OscPacket> {
+    // rosc recurses into nested bundles without a limit, and a datagram has room for enough of them
+    // to overflow the stack. The count of bundle tags bounds the depth.
+    let tags = datagram.windows(7).filter(|w| w == b"#bundle");
+    if tags.count() > MAX_BUNDLES {
+        return None;
+    }
+    let (_, packet) = rosc::decoder::decode_udp(datagram).ok()?;
+    Some(packet)
 }
 
 /// Fold an OSC packet (message or bundle) into the tracking state.
@@ -171,6 +186,18 @@ fn read_controller(args: &[OscType]) -> Option<Controller> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One datagram can nest thousands of bundles, and the decoder recurses into each.
+    #[test]
+    fn deeply_nested_bundles_do_not_overflow_the_stack() {
+        let mut packet = b"/tracking/hmd\0\0\0,\0\0\0".to_vec();
+        assert!(decode(&packet).is_some());
+        while packet.len() < 60_000 {
+            let len = (packet.len() as u32).to_be_bytes();
+            packet = [&b"#bundle\0\0\0\0\0\0\0\0\0"[..], &len, &packet].concat();
+        }
+        assert!(decode(&packet).is_none());
+    }
 
     #[test]
     fn decodes_hmd_pose() {

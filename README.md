@@ -112,6 +112,7 @@ cargo run -p avatar-cli -- unitypackage info avatar.unitypackage       # summari
 cargo run -p avatar-cli -- unitypackage extract avatar.unitypackage -o proj   # unpack into a Unity Assets/ tree
 cargo run -p avatar-cli -- unitypackage testbed avatar.unitypackage world.unitypackage  # co-import conflict check
 cargo run -p avatar-cli -- render --avatar avatar.fbx -o preview.png    # offscreen GPU render of the avatar
+cargo run -p avatar-cli -- render --avatar avatar.fbx --views front,left,back,three-quarter -o sheet.png  # several sides in one image
 cargo run -p avatar-cli -- render --avatar avatar.fbx --world world/Assets/Scene.unity -o in-world.png  # at the world's spawn
 cargo run -p avatar-cli -- view   --avatar avatar.fbx --world world/Assets/Scene.unity  # interactive window (orbit/zoom/walk)
 ```
